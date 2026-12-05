@@ -22,4 +22,14 @@ q.innerText='read file';temp=false;assert.equal(adapter({chat:ctx},'inspect').re
 temp=true;global.location.href='https://example.com/';assert.equal(adapter({chat:ctx},'inspect').ready,false);
 global.location.href=ctx.url;mem.clear();turnExists=false;document.querySelectorAll=s=>s==='button'?[toggle]:s.includes('.ql-editor')?[editor]:s.includes('bard-mode-menu-button')?[mode]:[];
 assert.deepEqual(adapter({chat:ctx},'inspect'),{ready:true,busy:false,count:0,text:''});
-console.log('PASS Gemini: exact accepted query, stable turn identity, incomplete/foreign/old response rejection, temporary scope and new chat');
+// Exercise sequential accepted identities beyond the first two turns.
+turnExists=true;complete=true;temp=true;stopped=false;
+global.location.href='https://gemini.google.com/app/abcdef';
+document.querySelectorAll=s=>s==='button'?[]:s.includes('.ql-editor')?[editor]:s.includes('bard-mode-menu-button')?[mode]:s==='.conversation-container[id]'?[turn]:[];
+for(let i=1;i<=12;i++){
+  const prior='turn-'+(i-1);turnID='turn-'+i;q.innerText='question '+i;answer.innerText='answer '+i;
+  mem.set('macagent:gemini:turn:v1',JSON.stringify({start:ctx.url,mode:ctx.mode,path:'/app/abcdef',lastID:prior,count:i-1,pending:{path:'/app/abcdef',prompt:q.innerText,before:[prior],count:i-1}}));
+  assert.deepEqual(adapter({chat:ctx},'inspect'),{ready:true,busy:false,count:i,text:answer.innerText});
+  assert.equal(adapter({chat:ctx},'inspect').count,i);
+}
+console.log('PASS Gemini: exact accepted query, stable turn identity, incomplete/foreign/old response rejection, temporary scope, new chat and 12 consecutive responses');

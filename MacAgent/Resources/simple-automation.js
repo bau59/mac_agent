@@ -35,7 +35,7 @@ const SimpleAutomation=(()=>{
   function buildTask(input){
     const c={version:3,kind:input.kind,name:str(input.name,120,'Название'),...agent(input),
       initial:str(input.initial,16000,'Стартовый промпт'),continuation:str(input.continuation,16000,'Продолжение'),
-      final:key(input.final,'Финальный ключ'),turns:num(input.turns,2,50,'Попыток'),timeout:num(input.timeout,1,120,'Ожидание ответа'),minutes:num(input.minutes,1,240,'Время работы')};
+      final:key(input.final,'Финальный ключ'),turns:num(input.turns,2,100,'Попыток'),timeout:num(input.timeout,1,120,'Ожидание ответа'),minutes:num(input.minutes,1,240,'Время работы')};
     const set=(name,value)=>({type:'variable.set',name,value});
     const match=(variable,marker,saveAs)=>({type:'text.match',variable,marker,saveAs});
     const open=(a,tab)=>({type:'ai.newChat',service:a.service,tab,url:a.url,mode:a.mode});
@@ -128,7 +128,7 @@ const SimpleAutomation=(()=>{
     const c={name:str(input.name,120,'Название'),service:str(input.service,64,'AI-сервис'),url:str(input.url,2000,'Адрес нового чата'),
       initial:str(input.initial,16000,'Первое сообщение'),continuation:str(input.continuation,16000,'Продолжение'),
       done:str(input.done,64,'Маркер завершения'),all:str(input.all,64,'Маркер всех задач'),
-      chats:num(input.chats,1,20,'Чатов за запуск'),turns:num(input.turns,2,50,'Сообщений на чат'),
+      chats:num(input.chats,1,20,'Чатов за запуск'),turns:num(input.turns,2,100,'Сообщений на чат'),
       timeout:num(input.timeout,1,120,'Ожидание ответа, минут'),minutes:num(input.minutes,1,240,'Время работы, минут')};
     if(input.version===2||input.sameTab===true){
       c.sameTab=true;

@@ -63,6 +63,27 @@ struct WorkflowSmoke {
         try store.delete("Test")
         let remaining = try store.list()
         precondition(remaining.isEmpty)
+        let history=RunHistoryStore(directory:root.appendingPathComponent("runs"))
+        let coordinator=WorkflowEngine()
+        try coordinator.prepareHistory(history)
+        let one=WorkflowEngine(),two=WorkflowEngine()
+        let first=try WorkflowPlan(#"{"version":1,"name":"First","steps":[{"type":"variable.set","name":"value","value":"one"},{"type":"wait.delay","seconds":60}]}"#)
+        let second=try WorkflowPlan(#"{"version":1,"name":"Second","steps":[{"type":"variable.set","name":"value","value":"two"},{"type":"wait.delay","seconds":1}]}"#)
+        try one.start(first,browser:browser,history:history,historyPrepared:true)
+        try two.start(second,browser:browser,history:history,historyPrepared:true)
+        precondition(one.isRunning && two.isRunning)
+        let oneID=one.status()["id"] as! String,twoID=two.status()["id"] as! String
+        precondition(oneID != twoID)
+        let during=try history.get(oneID)
+        precondition(during["state"] as? String=="running")
+        one.stop()
+        while one.isRunning || two.isRunning {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(one.status()["state"] as? String=="cancelled")
+        precondition(two.status()["state"] as? String=="completed")
+        precondition((two.status()["variables"] as? [String:Any])?["value"] as? String=="two")
+        let savedSecond=try history.get(twoID)
+        precondition(savedSecond["state"] as? String=="completed")
+        print("PASS: isolated parallel engines, independent cancellation and history")
         print("PASS: workflow validation, explicit cross-tab input, variables, condition, loop, cancellation, storage")
     }
 }

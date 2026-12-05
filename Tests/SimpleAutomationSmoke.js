@@ -53,6 +53,10 @@ const task=simple.build({...config,kind:'task',mode:'chat',scope:'global',tempor
 assert.equal(simple.read(JSON.stringify(task)).kind,'task');
 assert.equal(task.steps.filter(x=>x.type==='text.match').length,2);
 assert.equal(task.steps.at(-1).type,'task.result');
+const longGemini=simple.build({...task.simpleAutomation,service:'gemini',url:'https://gemini.google.com/app?pli=1',mode:'auto',scope:'global',temporary:false,turns:100,stages:[]});
+assert.equal(longGemini.simpleAutomation.turns,100);
+assert.equal(longGemini.steps.find(x=>x.type==='loop.while').maxIterations,99);
+assert.deepEqual(simple.read(JSON.stringify(longGemini)),longGemini.simpleAutomation);
 assert.ok(task.steps.some(x=>x.type==='data.archive'));
 assert.throws(()=>simple.build({...task.simpleAutomation,final:'FIRST_DONE'}));
 const relay=simple.build({...task.simpleAutomation,kind:'relay',turns:5,intermediate:'REVIEW_REQUIRED',reviewer:{service:'gemini',url:'https://gemini.google.com/app?pli=1',mode:'auto',scope:'global',temporary:false},reviewPrompt:'Check',feedbackPrompt:'Fix'});

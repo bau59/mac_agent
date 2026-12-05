@@ -1,7 +1,7 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const buttons = [...document.querySelectorAll('nav button[data-page]')];
-let workflowActive = false, workflowPolling = false;
+let workflowActive = false, workflowPolling = false, selectedRunID = '', runSummaries = [], selectedRunActive = false;
 let workflowEditor = null, workflowLoadedSource = '';
 let busy = false, snapshot = {running:false,windows:[]}, selected = null;
 const el = (tag, text, className) => {
@@ -31,16 +31,16 @@ async function rpc(action, parameters = {}) {
 }
 function controls() {
   document.querySelectorAll('main button').forEach(b => { b.disabled = busy; });
-  if (workflowActive) {
-    document.querySelectorAll('main button').forEach(b => { b.disabled = true; });
+  if(workflowActive){
+    for(const node of document.querySelectorAll('#browser button,#sessions button,#services button,#studio button,#data button,#projects button,#prompts button,#historyResume,#parallelSave'))node.disabled=true;
   }
-  byId('workflowStop').disabled = !workflowActive;
-  byId('simpleStop').disabled = !workflowActive;
-  if (workflowActive && !busy) {
-    for(const node of document.querySelectorAll('#historyRefresh,#historyList button,#schedulerRefresh,#schedulerPause,#schedulerSchedules button,#schedulerQueue button,#eventList button,#apiDisable,#apiRefresh,#tunnelStop,#monitorRefresh,#monitorSummary,#autonomyRefresh'))node.disabled=false;
+  byId('workflowStop').disabled = !selectedRunActive;
+  byId('simpleStop').disabled = !selectedRunActive;
+  for(const node of document.querySelectorAll('[data-active-name]')){
+    node.disabled=busy||runSummaries.some(r=>r.name===node.dataset.activeName&&['running','cancelling'].includes(r.state));
   }
   if (workflowEditor) {
-    workflowEditor.setLocked(busy || workflowActive);
+    workflowEditor.setLocked(busy);
     if (workflowEditor.hasDraft()) {
       for (const id of ['workflowValidate','workflowSave','workflowRun']) byId(id).disabled=true;
     }
@@ -48,7 +48,7 @@ function controls() {
   byId('execute').disabled = busy || workflowActive || !selected || !/^https?:\/\//i.test(selected.url);
 }
 async function work(task, message = 'Готово') {
-  if (busy || workflowActive) return;
+  if (busy) return;
   busy = true;
   controls();
   status('Выполняется…');
@@ -70,14 +70,14 @@ function go(page) {
   if (page === 'home') {refreshMonitor().catch(e=>status(String(e?.message||e),true));pollWorkflow();}
   if (page === 'browser') work(refresh);
   if (page === 'sessions') work(refreshSessions);
-  if (page === 'settings') {refreshAPI(true).catch(e=>status(String(e?.message||e),true));refreshTunnel();refreshAutonomy(true).catch(e=>status(String(e?.message||e),true));}
+  if (page === 'settings') {refreshParallelLimit().catch(e=>status(String(e?.message||e),true));refreshAPI(true).catch(e=>status(String(e?.message||e),true));refreshTunnel();refreshAutonomy(true).catch(e=>status(String(e?.message||e),true));}
   if (page === 'data') work(refreshData);
   if (page === 'prompts') work(refreshPrompts);
   if (page === 'studio') work(refreshStudio);
   if (page === 'services') work(refreshServices);
   if (page === 'scheduler') refreshScheduler(true).catch(e=>status(String(e?.message||e),true));
   if (page === 'history') refreshHistory().catch(e=>status(String(e?.message||e),true));
-  if (page === 'workflows') { refreshWorkflowList().catch(e=>status(String(e),true)); pollWorkflow(); if(!byId('workflowAuthoring').hidden&&!workflowActive)refreshWorkflowDrafts().catch(e=>status(String(e?.message||e),true)); }
+  if (page === 'workflows') { refreshWorkflowList().catch(e=>status(String(e),true)); pollWorkflow(); if(!byId('workflowAuthoring').hidden)refreshWorkflowDrafts().catch(e=>status(String(e?.message||e),true)); }
 }
 for (const item of buttons) item.addEventListener('click', () => go(item.dataset.page));
 document.querySelectorAll('[data-go]').forEach(item => item.addEventListener('click', () => go(item.dataset.go)));
@@ -184,7 +184,7 @@ workflowEditor=WorkflowEditor.mount({
 });
 controls();
 function replaceWorkflow(raw) {
-  if(busy||workflowActive||!workflowEditor.canReplace())return false;
+  if(busy||!workflowEditor.canReplace())return false;
   if(byId('workflowSource').value!==workflowLoadedSource && !confirm('Несохранённые изменения сценария будут потеряны. Продолжить?'))return false;
   workflowEditor.load(raw);
   workflowLoadedSource=raw;
@@ -205,7 +205,7 @@ async function refreshWorkflowList() {
 }
 byId('workflowSelect').addEventListener('change',()=>{
   const select=byId('workflowSelect'), chosen=select.value;
-  if (!workflowActive && Object.hasOwn(savedWorkflows,chosen)) {
+  if (Object.hasOwn(savedWorkflows,chosen)) {
     if(!replaceWorkflow(savedWorkflows[chosen])) {
       const previous=Object.keys(savedWorkflows).find(k=>savedWorkflows[k]===workflowLoadedSource);
       select.value=previous||'';
@@ -224,7 +224,7 @@ byId('workflowAuthoringToggle').addEventListener('click',()=>{
 });
 byId('workflowAuthoringCopy').addEventListener('click',()=>work(()=>rpc('workflow.authoring.copy'),'AI-промпт скопирован'));
 async function openImportedWorkflow(value){
-  if(busy||workflowActive)return false;
+  if(busy)return false;
   let raw;
   busy=true;controls();
   try{
@@ -276,38 +276,58 @@ byId('workflowDelete').addEventListener('click',()=>work(async()=>{
   await rpc('workflow.delete',{name}); await refreshWorkflowList();
 }));
 function renderWorkflow(run) {
-  workflowActive = ['running','cancelling'].includes(run.state);
+  runSummaries=Array.isArray(run.runs)?run.runs:[];
+  selectedRunID=run.id||'';
+  selectedRunActive=['running','cancelling'].includes(run.state);
+  workflowActive=(run.activeCount??0)>0;
+  renderRunChoices(run);
   byId('workflowStatus').textContent = run.state+taskLabel(run)+' · блоков: '+run.executed+(run.callStack?.length?' · '+run.callStack.join(' → '):'')+(run.step?' · '+run.step+' '+run.phase:'')+(run.error?' · '+run.error:'')+(run.storageError?' · Ошибка журнала: '+run.storageError:'');
   byId('workflowLog').textContent=run.log.join('\n')||'Нет событий';
   byId('workflowVars').textContent=JSON.stringify(run.variables,null,2);
   renderSimpleEvents(run);
   const result=run.variables?.result;
-  const show=!workflowActive&&result!==undefined&&(run.variables?.resultKey||Array.isArray(result?.records));
+  const show=!selectedRunActive&&result!==undefined&&(run.variables?.resultKey||Array.isArray(result?.records));
   byId('taskResultPanel').hidden=!show;
   if(show){byId('taskResultMeta').textContent=run.name+(run.taskOutcome==='succeeded'?' · завершено':' · неполный результат')+(run.variables?.resultKey?' · сохранено в хранилище':'');byId('taskResultText').textContent=typeof result==='string'?result:JSON.stringify(result,null,2);}
-  byId('workflowSource').readOnly=workflowActive;
-  byId('workflowSelect').disabled=workflowActive;
+  byId('workflowSource').readOnly=false;
+  byId('workflowSelect').disabled=false;
   controls();
 }
+function renderRunChoices(run){
+  const summary=runSummaries.map(r=>[r.id,r.name,r.state]);
+  for(const id of ['activeRunSelect','workflowRunSelect']){
+    const select=byId(id),key=JSON.stringify(summary);
+    if(select.dataset.signature!==key){
+      select.replaceChildren(...(summary.length?summary.map(([id,name,state])=>new Option(name+' · '+state,id)):[new Option('Нет запусков','')]));
+      select.dataset.signature=key;
+    }
+    select.value=selectedRunID;
+  }
+  byId('activeRunCount').textContent='Активно: '+(run.activeCount??0)+' / '+(run.parallelLimit??4);
+}
+for(const id of ['activeRunSelect','workflowRunSelect'])byId(id).addEventListener('change',()=>{
+  selectedRunID=byId(id).value;pollWorkflow();
+});
 async function pollWorkflow() {
   if (workflowPolling) return;
   workflowPolling=true;
-  try { renderWorkflow(await rpc('workflow.status')); }
+  const requested=selectedRunID;
+  try { const run=await rpc('workflow.status',requested?{id:requested}:{});if(requested===selectedRunID)renderWorkflow(run); }
   catch(e) { status(String(e?.message||e),true); }
   finally { workflowPolling=false; }
 }
 byId('workflowRun').addEventListener('click',async()=>{
-  if (busy || workflowActive || workflowEditor.hasDraft() || !confirm('Запустить этот сценарий в Safari? Операции могут изменить страницы.')) return;
+  if (busy || workflowEditor.hasDraft() || !confirm('Запустить этот сценарий в Safari? Операции могут изменить страницы.')) return;
   busy=true; controls();
   try { renderWorkflow(await rpc('workflow.start',{source:byId('workflowSource').value})); }
   catch(e) { status(String(e?.message||e),true); }
   finally { busy=false; controls(); }
 });
 byId('workflowStop').addEventListener('click',async()=>{
-  try { renderWorkflow(await rpc('workflow.stop')); }
+  try { if(selectedRunID)renderWorkflow(await rpc('workflow.stop',{id:selectedRunID})); }
   catch(e) { status(String(e?.message||e),true); }
 });
-setInterval(()=>{ if(workflowActive || !byId('workflows').hidden || !byId('home').hidden) pollWorkflow(); },500);
+setInterval(()=>{ if(workflowActive || !byId('workflows').hidden || !byId('home').hidden || !byId('automations').hidden) pollWorkflow(); },750);
 
 let savedServices=[];
 let loadedService='';
@@ -447,7 +467,8 @@ async function refreshScheduler(loadWorkflows=false){
     row.append(info,button('Убрать',()=>schedulerAction('scheduler.remove',{id:item.id})));queue.append(row);
   }
   if(!queue.children.length)queue.append(el('p','Очередь пуста.'));
-  byId('schedulerActive').textContent=s.active?'Выполняется: '+s.active.name:'Нет активного задания';
+  const active=s.activeRuns??(s.active?[s.active]:[]);
+  byId('schedulerActive').textContent=active.length?'Выполняется ('+active.length+'/'+(s.parallelLimit??4)+'): '+active.map(x=>x.name).join(' · '):'Нет активного задания';
   byId('schedulerLast').textContent=s.last?['Последний запуск: '+s.last.name,s.last.state,s.last.error,schedulerDate(s.last.at)].filter(Boolean).join(' · '):'';
   controls();
 }
@@ -503,6 +524,12 @@ byId('eventAdd').addEventListener('click',()=>{
 });
 
 let apiEnabled=false;
+async function refreshParallelLimit(){
+  const s=await rpc('scheduler.status');byId('parallelLimit').value=String(s.parallelLimit??4);
+}
+byId('parallelSave').addEventListener('click',()=>work(async()=>{
+  await rpc('scheduler.parallelLimit',{limit:Number(byId('parallelLimit').value)});await refreshParallelLimit();await pollWorkflow();
+},'Число параллельных запусков сохранено'));
 async function refreshAPI(reload=false){
   const s=await rpc('api.status');
   apiEnabled=s.enabled;
@@ -647,7 +674,7 @@ async function refreshPrompts(){
   controls();
 }
 function insertPromptVersion(entry){
-  if(busy||workflowActive)return;
+  if(busy)return;
   // Do not discard any unapplied block edits.
   if(workflowEditor.hasDraft()){status('Сначала примените параметры текущего блока.',true);return;}
   try{
@@ -719,7 +746,7 @@ byId('dataDelete').addEventListener('click',()=>work(async()=>{
 }));
 
 byId('workflowChildAdd').addEventListener('click',()=>{
-  if(busy||workflowActive)return;
+  if(busy)return;
   if(workflowEditor.hasDraft()){status('Сначала примените параметры текущего блока.',true);return;}
   try{
     const childName=byId('workflowChildSelect').value;
@@ -803,7 +830,7 @@ async function refreshMonitor(){
   try{
     const s=await rpc('monitor.status'),root=byId('monitorLive');root.replaceChildren();
     const rows=[
-      ['Сценарий',s.run.name?s.run.name+' · '+s.run.state+taskLabel(s.run)+' · '+s.run.executed+' блоков':s.run.state],
+      ['Активные запуски',String((s.scheduler.activeRuns??[]).length)+' / '+(s.scheduler.parallelLimit??4)],
       ['Очередь',String(s.scheduler.queue.length)+' заданий'],
       ['Планировщик',s.scheduler.enabled?'Включён':'Пауза'],
       ['MCP',s.api.enabled?'Разрешён':'Отключён'],
@@ -914,7 +941,7 @@ function renderStages(){
   const root=byId('autoStages');root.replaceChildren();
   simpleStages.forEach((stage,i)=>{
     const row=el('div',undefined,'task-stage');
-    const bar=el('div',undefined,'toolbar');bar.append(el('strong','Этап '+(i+1)),button('Удалить',()=>{if(busy||workflowActive)return;simpleStages.splice(i,1);renderStages();}));
+    const bar=el('div',undefined,'toolbar');bar.append(el('strong','Этап '+(i+1)),button('Удалить',()=>{if(busy)return;simpleStages.splice(i,1);renderStages();}));
     const key=el('input');key.value=stage.key;key.placeholder='STAGE_'+(i+1)+'_DONE';key.setAttribute('aria-label','Ключ этапа '+(i+1));key.addEventListener('input',()=>stage.key=key.value);
     const prompt=el('textarea');prompt.rows=3;prompt.value=stage.prompt;prompt.placeholder='Что отправить агенту после ключа';prompt.setAttribute('aria-label','Следующий промпт '+(i+1));prompt.addEventListener('input',()=>stage.prompt=prompt.value);
     row.append(bar,el('label','Ключ предыдущего ответа'),key,el('label','Следующее сообщение'),prompt);root.append(row);
@@ -952,7 +979,7 @@ function renderSimpleFiles(){
   for(const file of simpleAttachments){
     const row=el('div',undefined,'ai-file-row');
     const info=el('span',undefined,'ai-file-info');info.append(el('strong',file.name),el('small',(file.size/1_000_000).toFixed(2)+' МБ'));
-    row.append(info,button('×',()=>{if(busy||workflowActive)return;simpleAttachments=simpleAttachments.filter(f=>f.id!==file.id);renderSimpleFiles();}));
+    row.append(info,button('×',()=>{if(busy)return;simpleAttachments=simpleAttachments.filter(f=>f.id!==file.id);renderSimpleFiles();}));
     row.lastChild.title='Убрать из сценария';root.append(row);
   }
   controls();
@@ -1014,6 +1041,7 @@ async function refreshSimple(){
       if(!confirm('Удалить автоматизацию «'+name+'»? Уже созданные расписания и выданные разрешения сохраняются.'))return;
       await rpc('workflow.delete',{name});await refreshSimple();
     })));
+    for(const action of actions.querySelectorAll('button')){if(['Запустить','Настроить','Удалить'].includes(action.textContent))action.dataset.activeName=name;}
     card.append(info,actions);root.append(card);
   }
   if(!root.children.length){
@@ -1022,9 +1050,10 @@ async function refreshSimple(){
   controls();
 }
 function openSimple(config,raw){
-  if(busy||workflowActive||!simpleCanReplace())return;
+  if(busy||!simpleCanReplace())return;
+  if(config&&runSummaries.some(r=>r.name===config.name&&['running','cancelling'].includes(r.state))){status('Сценарий выполняется. Дождитесь окончания.',true);return;}
   simpleOriginal=raw;
-  const defaults={name:'',service:simpleProfiles.some(s=>s.id==='chatgpt')?'chatgpt':'',url:'https://chatgpt.com/',initial:'',continuation:'Продолжай работу.',done:'COLLECTION_COMPLETED',all:'ALL_COLLECTIONS_COMPLETED',chats:3,turns:20,timeout:20,minutes:240};
+  const defaults={name:'',service:simpleProfiles.some(s=>s.id==='chatgpt')?'chatgpt':'',url:'https://chatgpt.com/',initial:'',continuation:'Продолжай работу.',done:'COLLECTION_COMPLETED',all:'ALL_COLLECTIONS_COMPLETED',chats:3,turns:50,timeout:20,minutes:240};
   for(const [key,id] of Object.entries(simpleIDs)){
     const value=config?.[key]??defaults[key];
     if(key==='service'&&value&&![...byId(id).options].some(o=>o.value===value))byId(id).append(new Option(value+' (не настроен)',value));
@@ -1072,7 +1101,7 @@ byId('autoService').addEventListener('change',()=>{
   simpleServiceHelp();
 });
 async function saveSimple(run){
-  if(busy||workflowActive||simpleBusy)return;
+  if(busy||simpleBusy)return;
   simpleBusy=true;busy=true;controls();byId('autoError').textContent='';
   try{
     const c=simpleDraft(),profile=simpleProfiles.find(s=>s.id===c.service);
@@ -1103,7 +1132,7 @@ async function saveSimple(run){
 byId('autoSave').addEventListener('click',()=>saveSimple(false));
 byId('autoSaveRun').addEventListener('click',()=>saveSimple(true));
 async function startSimple(source){
-  if(busy||workflowActive||!confirm('Запустить автоматизацию в Safari? Сообщения будут отправляться от вашего имени.'+(SimpleAutomation.read(source)?.kind==='relay'?' Ответы будут передаваться между обоими выбранными сервисами.':SimpleAutomation.read(source)?.kind==='collect'?' Содержимое разрешённых сайтов будет передано выбранному AI.':'')))return;
+  if(busy||!confirm('Запустить автоматизацию в Safari? Сообщения будут отправляться от вашего имени.'+(SimpleAutomation.read(source)?.kind==='relay'?' Ответы будут передаваться между обоими выбранными сервисами.':SimpleAutomation.read(source)?.kind==='collect'?' Содержимое разрешённых сайтов будет передано выбранному AI.':'')))return;
   busy=true;controls();
   try{renderWorkflow(await rpc('workflow.start',{source}));go('home');}
   catch(e){status(String(e?.message||e),true);}
@@ -1111,7 +1140,7 @@ async function startSimple(source){
 }
 byId('simpleStop').addEventListener('click',async()=>{
   if(!confirm('Остановить выполнение? Уже отправленное сообщение не отменяется.'))return;
-  try{renderWorkflow(await rpc('workflow.stop'));}catch(e){status(String(e?.message||e),true);}
+  try{if(selectedRunID)renderWorkflow(await rpc('workflow.stop',{id:selectedRunID}));}catch(e){status(String(e?.message||e),true);}
 });
 function renderSimpleEvents(run){
   const root=byId('simpleRunEvents');root.replaceChildren();
