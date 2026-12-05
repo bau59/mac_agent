@@ -71,14 +71,22 @@ on dispatchCommand(operation, windowID, tabNumber, expectedURL, payload, expecte
                     if (count of tabs of targetWindow) is not expectedCount then error "Workflow window changed."
                 end if
                 set targetTab to tab tabNumber of targetWindow
+                -- Selecting can activate a suspended document and change its URL.
+                -- Do it before validating the document, not after.
+                if operation is "workspaceJavaScript" then
+                    if index of current tab of targetWindow is not tabNumber then set current tab of targetWindow to targetTab
+                end if
                 set actualURL to URL of targetTab
                 if actualURL is missing value then set actualURL to ""
                 considering case
-                    if actualURL is not expectedURL then error "Tab changed. Refresh the list before continuing."
+                    if actualURL is not expectedURL then
+                        if expectedCount > 0 then error "MACAGENT_WORKSPACE_DOCUMENT_PENDING"
+                        error "Tab changed. Refresh the list before continuing."
+                    end if
                 end considering
                 if identityScript is not "" then
                     set verifiedIdentity to do JavaScript identityScript in targetTab
-                    if verifiedIdentity is not "ok" then error "Workflow tab identity changed."
+                    if verifiedIdentity is not "ok" then error ("MACAGENT_WORKSPACE_" & verifiedIdentity)
                     if (count of tabs of targetWindow) is not expectedCount then error "Workflow window changed."
                 end if
                 if operation is "select" then
@@ -93,7 +101,6 @@ on dispatchCommand(operation, windowID, tabNumber, expectedURL, payload, expecte
                     set URL of targetTab to payload
                     return true
                 else if operation is "workspaceJavaScript" then
-                    set current tab of targetWindow to targetTab
                     return do JavaScript payload in targetTab
                 else if operation is "javascript" then
                     return do JavaScript payload in targetTab

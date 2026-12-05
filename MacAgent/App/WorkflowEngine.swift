@@ -3,6 +3,10 @@ import CoreFoundation
 import CryptoKit
 import Darwin
 
+// Emitted only before any adapter payload can execute.
+struct WorkspaceDocumentPending:LocalizedError {
+    var errorDescription:String? {"Safari загружает рабочую вкладку; документ ещё не соответствует адресу."}
+}
 struct WorkflowTarget {
     let windowID: Int
     let index: Int
@@ -130,7 +134,7 @@ final class RunWorkspaceBrowser: WorkflowBrowser {
     private func target(_ handle:Int,index:Int,url:String,allowRetired:Bool=false) throws -> (Slot,BrowserWindow) {
         guard index==1,let slot=slots[handle],slot.claimed,allowRetired || !slot.retired else{throw AgentError.message("Неверная вкладка сценария.")}
         let w=try checkedWindow(backend.snapshot())
-        guard try page(slot,in:w).url==url else{throw AgentError.message("Адрес вкладки сценария изменился.")}
+        guard try page(slot,in:w).url==url else{throw WorkspaceDocumentPending()}
         return (slot,w)
     }
     private func external(_ id:Int) throws {
@@ -902,6 +906,11 @@ final class WorkflowEngine {
             let context=try window.chat.map {try aiInput(["chat":$0.object])} ?? ""
             return try AIObservation(evaluate(t,guardSource+context+window.service.inspect,browser:browser))
         }
+        catch is WorkspaceDocumentPending {
+            // An inspect has no side effects on the conversation. The existing
+            // bounded polling loop obtains a new URL and tries again.
+            return try AIObservation(["ready":false,"busy":true,"count":0,"text":""])
+        }
         catch {throw WorkflowFault("adapter.inspect","Не удалось прочитать состояние AI: "+error.localizedDescription,serviceID:window.service.id)}
     }
     private func aiInput(_ value:[String:Any]) throws -> String {
@@ -910,7 +919,8 @@ final class WorkflowEngine {
     private func configureAI(_ t:WorkflowTarget,_ window:AIWindow,browser:WorkflowBrowser) throws {
         guard let chat=window.chat,let configure=window.service.configure,t.url==chat.url else{return}
         let guardSource="if (location.href !== "+(try json(t.url))+") return {configured:false};\n"
-        _=try evaluate(t,guardSource+aiInput(["chat":chat.object])+configure,browser:browser)
+        do {_=try evaluate(t,guardSource+aiInput(["chat":chat.object])+configure,browser:browser)}
+        catch is WorkspaceDocumentPending {return}
     }
     @MainActor private func uploadAI(_ files:[AIFileRef],prompt:String,target:WorkflowTarget,window:AIWindow,browser:WorkflowBrowser,deadline:Date) async throws {
         guard !files.isEmpty else{return}

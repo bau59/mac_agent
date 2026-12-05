@@ -9,6 +9,9 @@ private final class FakeWorkspaceSafari: WorkspaceSafari {
     var created:[Int]=[]
     var next=100
     var actions:[String]=[]
+    var inspectPending=0
+    var inspectAttempts=0
+    var sends=0
     func workspaceForRun()->WorkflowBrowser {RunWorkspaceBrowser(backend:self)}
     func launch() throws {}
     func snapshot() throws -> BrowserSnapshot {
@@ -37,6 +40,12 @@ private final class FakeWorkspaceSafari: WorkspaceSafari {
     }
     func workspaceJavaScript(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,source:String) throws -> Any {
         guard try workspaceIdentity(windowID:windowID,index:index,expectedCount:expectedCount,url:url,token:token,claim:false) else{throw AgentError.message("identity")}
+        if source.contains("TEST_INSPECT") {
+            inspectAttempts+=1
+            if inspectPending>0{inspectPending-=1;throw WorkspaceDocumentPending()}
+            return ["ready":true,"busy":false,"count":sends,"text":sends>0 ? "done":""]
+        }
+        if source.contains("TEST_SEND"){sends+=1;return ["sent":true]}
         actions.append("js:"+String(windowID)+":"+String(index));return 42
     }
     func workspaceAction(_ action:String,windowID:Int,index:Int,expectedCount:Int,url:String,token:String,payload:String) throws {
@@ -103,6 +112,14 @@ struct WorkspaceBrowserSmoke {
         while engine.isRunning {try await Task.sleep(nanoseconds:10_000_000)}
         precondition(engine.status()["state"] as? String=="failed")
         precondition(backend.windows.count==2 && backend.windows[10]?.count==1)
-        print("PASS workspace: per-run windows, same-URL identity, shifting positions, retained chats, foreign tab protection and success/failure lifecycle")
+        let ai=AIService(id:"test",name:"Test",startURL:url,inspect:"// TEST_INSPECT\nreturn null;",send:"// TEST_SEND\nreturn null;")
+        let plan=try WorkflowPlan(#"{"version":1,"name":"Read retry","steps":[{"type":"ai.newChat","tab":"worker","service":"test"},{"type":"ai.ask","tab":"worker","prompt":"hello","saveAs":"result","timeout":15},{"type":"ai.close","tab":"worker"}]}"#)
+        let transient=FakeWorkspaceSafari();transient.inspectPending=1
+        let readEngine=WorkflowEngine()
+        try readEngine.start(plan,browser:transient,profiles:[ai])
+        while readEngine.isRunning {try await Task.sleep(nanoseconds:10_000_000)}
+        precondition(readEngine.status()["state"] as? String=="completed")
+        precondition(transient.inspectAttempts>=4 && transient.sends==1)
+        print("PASS workspace: per-run windows, same-URL identity, shifting positions, retained chats, foreign tab protection, lifecycle and read-only retry")
     }
 }

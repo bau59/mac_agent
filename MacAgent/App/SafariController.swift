@@ -61,7 +61,20 @@ final class SafariController: WorkspaceSafari {
               let ok = envelope["ok"] as? Bool else {
             throw AgentError.message("Ответ JS отсутствует, превышает 2 МБ или не является JSON.")
         }
-        guard ok else { throw AgentError.message(envelope["error"] as? String ?? "Ошибка JavaScript.") }
+        guard ok else {
+            let error=envelope["error"] as? String ?? "Ошибка JavaScript."
+            if error=="Error: MACAGENT_WORKSPACE_DOCUMENT_PENDING" {throw WorkspaceDocumentPending()}
+            if error=="Error: MACAGENT_WORKSPACE_MARKER_MISSING" {
+                throw AgentError.message("Рабочая вкладка Safari потеряла оба маркера идентичности. Окно #"+String(windowID)+", вкладка "+String(index)+". Отправки не было.")
+            }
+            if error=="Error: MACAGENT_WORKSPACE_MARKER_FOREIGN" {
+                throw AgentError.message("В рабочей вкладке Safari найден маркер другого агента. Окно #"+String(windowID)+", вкладка "+String(index)+". Отправки не было.")
+            }
+            if error=="Error: MACAGENT_WORKSPACE_STORAGE_UNAVAILABLE" {
+                throw AgentError.message("Safari не разрешает проверить sessionStorage рабочей вкладки. Отправки не было.")
+            }
+            throw AgentError.message(error)
+        }
         return envelope["value"] ?? NSNull()
     }
     func navigate(windowID:Int,index:Int,expectedURL:String,url:String) throws {
@@ -79,31 +92,50 @@ final class SafariController: WorkspaceSafari {
         guard BrowserURL.allowed(url),windowID>0,expectedCount>0 else{throw AgentError.message("Неверная новая вкладка.")}
         return Int(try run("workspaceAppend",windowID:windowID,payload:url,expectedCount:expectedCount).int32Value)
     }
-    private func workspaceGuard(url:String,token:String,claim:Bool) throws -> String {
+    // This guard is also exercised in JavaScriptCore in SafariLiteralSmoke.
+    // Separate a transient document load from a proven identity mismatch.
+    static func workspaceGuard(url:String,token:String,claim:Bool) throws -> String {
         guard UUID(uuidString:token) != nil,BrowserURL.allowed(url) else{throw AgentError.message("Неверная идентичность вкладки.")}
         let address=String(decoding:try JSONEncoder().encode(url),as:UTF8.self)
         return """
-        if(location.href!==\(address)) return false;
-        if(\(claim ? "true":"false") && document.readyState!=='complete') return false;
-        const key='macagent:workspace:v1', expected='\(token)';
-        const current=sessionStorage.getItem(key);
-        if(\(claim ? "true":"false") && current===null) sessionStorage.setItem(key,expected);
-        if(sessionStorage.getItem(key)!==expected) return false;
+        (() => {
+          if(location.href!==new URL(\(address)).href || document.readyState==='loading') return 'DOCUMENT_PENDING';
+          if(\(claim ? "true":"false") && document.readyState!=='complete') return 'DOCUMENT_PENDING';
+          const key='macagent:workspace:v1', expected='\(token)', prefix='macagent-workspace:';
+          const name=window.name||'', witness=prefix+expected;
+          let current;
+          try {current=sessionStorage.getItem(key);} catch(e){return 'STORAGE_UNAVAILABLE';}
+          if(current!==null && current!==expected) return 'MARKER_FOREIGN';
+          if(name.startsWith(prefix) && name!==witness) return 'MARKER_FOREIGN';
+          // Only a freshly created slot may establish its first identity.
+          // An already claimed slot can restore storage only with an independent
+          // matching tab name. Never reclaim based on URL or position alone.
+          if(current===null && !\(claim ? "true":"false") && name!==witness) return 'MARKER_MISSING';
+          try {
+            if(current===null) sessionStorage.setItem(key,expected);
+            if(sessionStorage.getItem(key)!==expected) return 'STORAGE_UNAVAILABLE';
+          } catch(e){return 'STORAGE_UNAVAILABLE';}
+          // Do not overwrite an application-provided window.name.
+          if(name==='') window.name=witness;
+          return 'ok';
+        })()
         """
     }
     func workspaceIdentity(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,claim:Bool) throws -> Bool {
-        let source=try workspaceGuard(url:url,token:token,claim:claim)+"\nreturn true;"
-        return (try evaluate(windowID:windowID,index:index,expectedURL:url,source:source,expectedCount:expectedCount)) as? Bool == true
+        let source="return "+(try Self.workspaceGuard(url:url,token:token,claim:claim))+";"
+        let result=try evaluate(windowID:windowID,index:index,expectedURL:url,source:source,expectedCount:expectedCount,selectTab:claim)
+        return result as? String == "ok"
     }
     func workspaceJavaScript(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,source:String) throws -> Any {
-        // The check and the supplied script execute in the same JS context.
-        let check=try workspaceGuard(url:url,token:token,claim:false)
-        let guarded="if(!(()=>{"+check+"\nreturn true;})()) throw Error('Вкладка сценария изменилась.');\n"+source
+        // Check and adapter execute in the same JS context. The payload is
+        // unreachable on any failure, including a provisional navigation.
+        let check=try Self.workspaceGuard(url:url,token:token,claim:false)
+        let guarded="const __macAgentWorkspaceCheck="+check+";\nif(__macAgentWorkspaceCheck!=='ok') throw Error('MACAGENT_WORKSPACE_'+__macAgentWorkspaceCheck);\n"+source
         return try evaluate(windowID:windowID,index:index,expectedURL:url,source:guarded,expectedCount:expectedCount,selectTab:true)
     }
     func workspaceAction(_ action:String,windowID:Int,index:Int,expectedCount:Int,url:String,token:String,payload:String) throws {
         guard ["close","navigate","select"].contains(action),action != "navigate" || BrowserURL.allowed(payload) else{throw AgentError.message("Неверное действие рабочей вкладки.")}
-        let check="(()=>{"+(try workspaceGuard(url:url,token:token,claim:false))+"\nreturn 'ok';})()"
+        let check=try Self.workspaceGuard(url:url,token:token,claim:false)
         _=try run(action,windowID:windowID,index:index,expectedURL:url,payload:payload,expectedCount:expectedCount,identityScript:check)
     }
     func workspaceCloseAnchor(windowID:Int) throws {
@@ -140,6 +172,7 @@ final class SafariController: WorkspaceSafari {
         if let details {
             let code = details[NSAppleScript.errorNumber] as? Int ?? 0
             let message = details[NSAppleScript.errorMessage] as? String ?? "Apple Events error"
+            if message.contains("MACAGENT_WORKSPACE_DOCUMENT_PENDING") {throw WorkspaceDocumentPending()}
             if code == -1743 { throw AgentError.message("Разрешите MacAgent управлять Safari в Системных настройках → Конфиденциальность и безопасность → Автоматизация.") }
             if code == -1712 { throw AgentError.message("Safari не ответил вовремя. Действие могло выполниться; обновите список вкладок.") }
             throw AgentError.message("Safari (\(code)): \(message)")
