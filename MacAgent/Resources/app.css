@@ -447,3 +447,5 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 #parallelLimit{flex:0 1 100px;max-width:100px}
 #workflows #workflowRunSelect{min-width:130px;max-width:270px;min-height:34px;padding-block:6px;font-size:12px;flex:1 1 160px}
 #activeRunSelect{min-width:160px;flex:1 1 230px}
+
+#activeRunList .session-row{border:1px solid var(--line);border-radius:var(--radius-md);padding:12px 14px;margin:8px 0;background:var(--surface-soft)}

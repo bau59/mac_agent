@@ -44,6 +44,9 @@ function controls() {
     if (workflowEditor.hasDraft()) {
       for (const id of ['workflowValidate','workflowSave','workflowRun']) byId(id).disabled=true;
     }
+    let name='';try{name=JSON.parse(byId('workflowSource').value).name;}catch{}
+    if(runSummaries.some(r=>r.name===name&&['running','cancelling'].includes(r.state))){byId('workflowSave').disabled=true;byId('workflowRun').disabled=true;}
+    if(runSummaries.some(r=>r.name===byId('workflowSelect').value&&['running','cancelling'].includes(r.state)))byId('workflowDelete').disabled=true;
   }
   byId('execute').disabled = busy || workflowActive || !selected || !/^https?:\/\//i.test(selected.url);
 }
@@ -304,6 +307,19 @@ function renderRunChoices(run){
     select.value=selectedRunID;
   }
   byId('activeRunCount').textContent='Активно: '+(run.activeCount??0)+' / '+(run.parallelLimit??4);
+  const active=runSummaries.filter(r=>['running','cancelling'].includes(r.state)),root=byId('activeRunList');
+  const signature=JSON.stringify(active.map(r=>[r.id,r.name,r.state,r.executed,r.step,r.phase]));
+  if(root.dataset.signature!==signature){
+    root.replaceChildren();root.dataset.signature=signature;
+    for(const r of active){
+      const row=el('div',undefined,'session-row'),info=el('div',undefined,'tab-info');
+      info.append(el('strong',r.name),el('small',(r.state==='cancelling'?'Остановка':'Выполняется')+' · блоков: '+r.executed+(r.step?' · '+r.step:'')));
+      const actions=el('div',undefined,'row-actions');
+      actions.append(button('Журнал',()=>{selectedRunID=r.id;pollWorkflow();}),button('Остановить',async()=>{if(!confirm('Остановить «'+r.name+'»? Остальные задачи продолжат работу.'))return;try{renderWorkflow(await rpc('workflow.stop',{id:r.id}));}catch(e){status(String(e?.message||e),true);}}));
+      row.append(info,actions);root.append(row);
+    }
+    if(!active.length)root.append(el('p','Нет активных запусков.','muted'));
+  }
 }
 for(const id of ['activeRunSelect','workflowRunSelect'])byId(id).addEventListener('change',()=>{
   selectedRunID=byId(id).value;pollWorkflow();
@@ -1053,7 +1069,7 @@ function openSimple(config,raw){
   if(busy||!simpleCanReplace())return;
   if(config&&runSummaries.some(r=>r.name===config.name&&['running','cancelling'].includes(r.state))){status('Сценарий выполняется. Дождитесь окончания.',true);return;}
   simpleOriginal=raw;
-  const defaults={name:'',service:simpleProfiles.some(s=>s.id==='chatgpt')?'chatgpt':'',url:'https://chatgpt.com/',initial:'',continuation:'Продолжай работу.',done:'COLLECTION_COMPLETED',all:'ALL_COLLECTIONS_COMPLETED',chats:3,turns:50,timeout:20,minutes:240};
+  const defaults={name:'',service:simpleProfiles.some(s=>s.id==='chatgpt')?'chatgpt':'',url:'https://chatgpt.com/',initial:'',continuation:'Продолжай работу.',done:'COLLECTION_COMPLETED',all:'ALL_COLLECTIONS_COMPLETED',chats:3,turns:20,timeout:20,minutes:240};
   for(const [key,id] of Object.entries(simpleIDs)){
     const value=config?.[key]??defaults[key];
     if(key==='service'&&value&&![...byId(id).options].some(o=>o.value===value))byId(id).append(new Option(value+' (не настроен)',value));
