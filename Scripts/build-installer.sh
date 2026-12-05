@@ -13,6 +13,10 @@ swiftc -target x86_64-apple-macosx14.0 -sdk "$SDK" -parse-as-library \
 swiftc -target x86_64-apple-macosx14.0 -sdk "$SDK" "$ROOT/MacAgent/App/SessionStore.swift" "$ROOT/MacAgent/App/LocalWire.swift" "$ROOT/MacAgent/MCP/main.swift" -o "$APP/Contents/MacOS/macagent-mcp"
 cp "$ROOT/MacAgent/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/MacAgent/Resources/"{app.html,app.css,app.js,workflow-editor.js,simple-automation.js,workflow-authoring.txt,chatgpt-adapter.js,gemini-adapter.js,deepseek-adapter.js,safari.applescript} "$ROOT/Scripts/install-update.sh" "$APP/Contents/Resources/"
+# Render the vector source at all standard macOS icon sizes before signing.
+swift "$ROOT/Scripts/render-icon.swift" "$BUILD/MacAgent.iconset"
+/usr/bin/iconutil -c icns "$BUILD/MacAgent.iconset" -o "$APP/Contents/Resources/MacAgent.icns"
+[[ -s "$APP/Contents/Resources/MacAgent.icns" ]]
 zsh "$ROOT/Scripts/bundle-tunnel.sh" "$APP"
 # Verify the actual Mach-O deployment target of every shipped executable.
 for binary in "$APP/Contents/MacOS/"{MacAgent,macagent-mcp,tunnel-client}; do

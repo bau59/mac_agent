@@ -9,6 +9,9 @@ trap '/bin/rm -rf "$TESTDIR"' EXIT
 /usr/bin/ditto "$APP" "$TESTDIR/current/MacAgent.app"
 /usr/bin/ditto "$APP" "$TESTDIR/new/MacAgent.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.0.1" "$TESTDIR/current/MacAgent.app/Contents/Info.plist"
+# Model an older installation without a bundled icon.
+/usr/libexec/PlistBuddy -c "Delete :CFBundleIconFile" "$TESTDIR/current/MacAgent.app/Contents/Info.plist"
+/bin/rm "$TESTDIR/current/MacAgent.app/Contents/Resources/MacAgent.icns"
 /usr/bin/codesign --force --deep --sign - "$TESTDIR/current/MacAgent.app"
 export MACAGENT_UPDATE_SKIP_LAUNCH=1
 /bin/zsh "$ROOT/Scripts/install-update.sh" 99999999 \
@@ -17,6 +20,8 @@ export MACAGENT_UPDATE_SKIP_LAUNCH=1
   "$TESTDIR/workspace-good"
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$TESTDIR/current/MacAgent.app/Contents/Info.plist")"
 [[ "$VERSION" == "$EXPECTED_VERSION" ]] || { print -u2 "Update failed to replace old version"; exit 1; }
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$TESTDIR/current/MacAgent.app/Contents/Info.plist")" == "MacAgent.icns" ]]
+/usr/bin/cmp "$APP/Contents/Resources/MacAgent.icns" "$TESTDIR/current/MacAgent.app/Contents/Resources/MacAgent.icns"
 /usr/bin/codesign --verify --deep --strict "$TESTDIR/current/MacAgent.app"
 # A damaged signed bundle must never overwrite the installed app.
 /bin/mkdir -p "$TESTDIR/broken"

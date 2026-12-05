@@ -6,10 +6,11 @@
 <key>CFBundleExecutable</key><string>MacAgent</string>
 <key>CFBundleIdentifier</key><string>com.localsoft.MacAgent</string>
 <key>CFBundleName</key><string>MacAgent</string>
+<key>CFBundleIconFile</key><string>MacAgent.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleShortVersionString</key><string>0.26.0</string>
-<key>CFBundleVersion</key><string>33</string>
+<key>CFBundleShortVersionString</key><string>0.26.1</string>
+<key>CFBundleVersion</key><string>34</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>MacAgent управляет окнами и вкладками Safari и выполняет JavaScript по вашей команде.</string>

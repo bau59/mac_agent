@@ -62,6 +62,11 @@ fi
 
 # Allow CI to verify replacement without launching a GUI app on a runner.
 if [[ "${MACAGENT_UPDATE_SKIP_LAUNCH:-0}" != "1" ]]; then
+  # Refresh the bundle's modification time and Launch Services registration.
+  # Icon cache refresh is best-effort; do not make an update depend on it.
+  /usr/bin/touch "$TARGET" || true
+  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREGISTER" ]]; then "$LSREGISTER" -f "$TARGET" || true; fi
   if ! /usr/bin/open "$TARGET"; then
     print "Could not relaunch; restoring original"
     /bin/mv "$TARGET" "$STAGED"

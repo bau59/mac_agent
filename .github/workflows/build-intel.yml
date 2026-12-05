@@ -40,6 +40,10 @@ jobs:
           test -f build/MacAgent.app/Contents/Resources/safari.applescript
           test -f build/MacAgent.app/Contents/Resources/workflow-editor.js
           test -f build/MacAgent.app/Contents/Resources/workflow-authoring.txt
+          test -s build/MacAgent.app/Contents/Resources/MacAgent.icns
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' build/MacAgent.app/Contents/Info.plist)" = MacAgent.icns
+          /usr/bin/iconutil -c iconset build/MacAgent.app/Contents/Resources/MacAgent.icns -o build/verify-icon.iconset
+          test -s build/verify-icon.iconset/icon_512x512@2x.png
           /usr/bin/osacompile -o /tmp/macagent-safari.scpt MacAgent/Resources/safari.applescript
           swiftc -parse-as-library MacAgent/App/SessionStore.swift Tests/SessionStoreSmoke.swift -o build/session-smoke
           ./build/session-smoke
