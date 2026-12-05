@@ -116,7 +116,7 @@ struct WorkspaceBrowserSmoke {
         let plan=try WorkflowPlan(#"{"version":1,"name":"Read retry","steps":[{"type":"ai.newChat","tab":"worker","service":"test"},{"type":"ai.ask","tab":"worker","prompt":"hello","saveAs":"result","timeout":15},{"type":"ai.close","tab":"worker"}]}"#)
         let transient=FakeWorkspaceSafari();transient.inspectPending=1
         let readEngine=WorkflowEngine()
-        try readEngine.start(plan,browser:transient,profiles:[ai])
+        try readEngine.start(plan,browser:transient,services:[ai])
         while readEngine.isRunning {try await Task.sleep(nanoseconds:10_000_000)}
         precondition(readEngine.status()["state"] as? String=="completed")
         precondition(transient.inspectAttempts>=4 && transient.sends==1)
