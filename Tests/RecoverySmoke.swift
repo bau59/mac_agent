@@ -1,0 +1,39 @@
+import Foundation
+
+@main struct RecoverySmoke {
+    @MainActor static func main() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let store=RunHistoryStore(directory:root),engine=WorkflowEngine(),browser=RecoveryNoBrowser()
+        let raw=#"{"version":1,"name":"Parent","steps":[{"type":"data.put","namespace":"test","key":"must_not_repeat","variable":"missing"},{"type":"workflow.call","workflowName":"Child","saveAs":"result","outputs":{"out":"out"},"steps":[{"type":"condition","variable":"decision","equals":true,"then":[{"type":"loop","count":2,"steps":[{"type":"variable.set","name":"out","value":"done"}]}],"else":[{"type":"data.put","namespace":"test","key":"wrong_branch","variable":"missing"}]}]},{"type":"log","message":"tail"}]}"#
+        let id=UUID().uuidString
+        let now=Date().timeIntervalSince1970
+        let record:[String:Any]=["id":id,"name":"Parent","state":"interrupted","recoveryVersion":1,"phase":"step.completed","step":"2.call.1.then.1.loop2.1","stepType":"variable.set","executed":6,"elapsedSeconds":2.0,"plan":raw,"callFrames":[["workflow":"Child","path":"2","parentVariables":["root":"preserved"]]],"variables":["out":"done","decision":false],"tabs":[:],"aiWindows":[:],"frozenProfiles":[],"startedAt":now-1000,"log":[],"responses":[]]
+        try store.save(record)
+        _=try WorkflowRecovery(record)
+        var bad=record;bad["phase"]="send.intent"
+        do {_=try WorkflowRecovery(bad);fatalError("Uncertain send accepted")} catch {}
+        bad=record;bad["aiWindows"]=["agent":["windowID":1]]
+        do {_=try WorkflowRecovery(bad);fatalError("Stale browser accepted")} catch {}
+        try engine.resume(record,browser:browser,history:store)
+        while engine.isRunning {try await Task.sleep(nanoseconds:10_000_000)}
+        let status=engine.status()
+        precondition(status["state"] as? String=="completed",String(describing:status["error"]))
+        precondition(status["id"] as? String==id)
+        precondition(status["executed"] as? Int==7)
+        let vars=status["variables"] as? [String:Any] ?? [:]
+        precondition(vars["root"] as? String=="preserved")
+        precondition((vars["result"] as? [String:Any])?["out"] as? String=="done")
+        let finished=try store.get(id)
+        precondition(finished["resumeCount"] as? Int==1)
+        precondition(finished["phase"] as? String=="finished")
+        print("PASS: restore nested completed cursor, preserve branch and loop position, reject uncertain or stale browser checkpoint")
+    }
+}
+final class RecoveryNoBrowser:WorkflowBrowser {
+    func launch() throws {fatalError("Unexpected browser action")}
+    func snapshot() throws -> BrowserSnapshot {fatalError("Unexpected browser action")}
+    func workflowOpen(url:String) throws -> Int {fatalError("Unexpected browser action")}
+    func javascript(windowID:Int,index:Int,expectedURL:String,source:String) throws -> Any {fatalError("Unexpected browser action")}
+    func tabAction(_ action:String,windowID:Int,index:Int,expectedURL:String) throws {fatalError("Unexpected browser action")}
+}

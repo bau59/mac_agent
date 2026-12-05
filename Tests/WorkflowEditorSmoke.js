@@ -1,0 +1,64 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const editor=require('../MacAgent/Resources/workflow-editor.js');
+const original={version:1,name:'Editor',extra:'preserve',steps:[]};
+let plan=editor.edit(original,'add',[],'condition').plan;
+assert.equal(original.steps.length,0);
+let added=editor.edit(plan,'add',[0,'then'],'loop');plan=added.plan;
+assert.deepEqual(added.selected,[0,'then',0]);
+plan=editor.edit(plan,'add',[0,'then',0,'steps'],'js.execute').plan;
+plan=editor.edit(plan,'add',[0,'else'],'log').plan;
+plan=editor.edit(plan,'duplicate',[0,'then',0,'steps',1]).plan;
+plan=editor.edit(plan,'move',[0,'then',0,'steps',2],-1).plan;
+plan=editor.edit(plan,'remove',[0,'then',0,'steps',2]).plan;
+assert.equal(plan.steps[0].then[0].steps.length,2);
+const path=[0,'then',0,'steps',1];
+const edited=editor.applyFields(editor.stepAt(plan,path),{tab:'b',source:'return input.title;',inputs:[['title','result']],saveAs:'answer'});
+plan=editor.edit(plan,'replace',path,edited).plan;
+assert.deepEqual(editor.stepAt(plan,path).inputs,{title:'result'});
+assert.equal(editor.inspect(plan),5);
+assert.equal(plan.extra,'preserve');
+assert.deepEqual(editor.parse(editor.serialize(plan)),plan);
+assert.throws(()=>editor.applyFields(editor.create('loop'),{count:'101'}));
+assert.throws(()=>editor.applyFields(editor.create('variable.set'),{name:'a',value:'invalid json'}));
+assert.throws(()=>editor.applyFields(editor.create('js.execute'),{tab:'a',source:'return 1;',inputs:[['a','b'],['a','c']],saveAs:''}));
+assert.throws(()=>editor.applyFields(editor.create('tab.open'),{tab:'a',url:'javascript:alert(1)'}));
+assert.throws(()=>editor.parse('{"version":1,"name":"x","steps":[{"type":"unknown"}]}'));
+assert.throws(()=>editor.edit(plan,'add',[0,'value'],'log'));
+assert.equal(editor.edit(plan,'move',[0],-1).plan.steps[0].type,'condition');
+const all={version:1,name:'All types',steps:Object.keys(editor.specs).map(editor.create)};
+assert.equal(editor.inspect(all),39);
+const hints=editor.collect(all);assert.ok(hints.tabs.includes('page'));assert.ok(hints.variables.includes('result'));
+const withNoElse={version:1,name:'Optional branch',steps:[{type:'condition',variable:'x',equals:true,then:[]}]};
+const otherwise=editor.edit(withNoElse,'add',[0,'else'],'log').plan;
+assert.equal(otherwise.steps[0].else.length,1);assert.equal(withNoElse.steps[0].else,undefined);
+assert.throws(()=>editor.parse(JSON.stringify({version:1,name:'A',steps:[{type:'workflow.call',workflowName:'A',saveAs:'r',steps:[{type:'log',message:'x'}]}]})));
+// Graph layout is read-only and preserves exact AST paths.
+const snapshot=JSON.stringify(plan),graph=editor.graphLayout(plan);
+assert.equal(JSON.stringify(plan),snapshot);
+assert.equal(graph.nodes.filter(n=>n.kind==='step').length,editor.inspect(plan));
+assert.equal(graph.nodes.filter(n=>n.kind==='start').length,1);
+assert.equal(graph.nodes.filter(n=>n.kind==='end').length,1);
+assert.ok(graph.edges.some(e=>e.label==='Да'));
+assert.ok(graph.edges.some(e=>e.label==='Нет'));
+assert.ok(graph.edges.some(e=>e.kind==='repeat'));
+const positions=new Map(graph.nodes.map(n=>[n.id,n]));
+for(const e of graph.edges){assert.ok(positions.has(e.from)&&positions.has(e.to));assert.ok(!/NaN|undefined/.test(editor.edgePath(e,positions)));}
+for(const n of graph.nodes){assert.ok(n.x-n.w/2>=0&&n.y-n.h/2>=0);assert.ok(n.x+n.w/2<=graph.width&&n.y+n.h/2<=graph.height);if(n.kind==='step')assert.equal(editor.stepAt(plan,n.path).type,n.type);}
+for(let i=0;i<graph.nodes.length;i++)for(let j=i+1;j<graph.nodes.length;j++){
+  const a=graph.nodes[i],b=graph.nodes[j];
+  assert.ok(Math.abs(a.x-b.x)>=(a.w+b.w)/2||Math.abs(a.y-b.y)>=(a.h+b.h)/2,'Overlapping nodes '+a.id+' / '+b.id);
+}
+const gap=graph.nodes.find(n=>n.kind==='insert'&&JSON.stringify(n.path)===JSON.stringify([0,'then',0,'steps',1]));
+assert.ok(gap);const inserted=editor.edit(plan,'insert',gap.path,'wait.delay');
+assert.equal(editor.stepAt(inserted.plan,gap.path).type,'wait.delay');
+assert.equal(JSON.stringify(plan),snapshot);
+assert.throws(()=>editor.edit(plan,'insert',[999],'log'));
+const emptyGraph=editor.graphLayout(original);
+assert.equal(emptyGraph.nodes.length,3);assert.equal(emptyGraph.edges.length,2);
+assert.ok(editor.graphLayout(all).nodes.length>37);
+assert.equal(withNoElse.steps[0].else,undefined);editor.graphLayout(withNoElse);assert.equal(withNoElse.steps[0].else,undefined);
+console.log('PASS: graph geometry, branch joins, loop return, stable AST paths, insert at gap and read-only layout');
+if(process.argv[2])fs.writeFileSync(process.argv[2],editor.serialize(all));
+console.log('PASS: visual editor nested add/move/duplicate/delete, typed parameters, mapping, round-trip and all native block types');

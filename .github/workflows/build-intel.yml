@@ -1,0 +1,97 @@
+name: Build Intel macOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macagent-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: echo "value=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' MacAgent/Resources/Info.plist)" >> "$GITHUB_OUTPUT"
+      - name: Build and verify
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          node --check MacAgent/Resources/app.js
+          node --check MacAgent/Resources/chatgpt-adapter.js
+          node --check MacAgent/Resources/gemini-adapter.js
+          node Tests/GeminiAdapterSmoke.js
+          node --check MacAgent/Resources/deepseek-adapter.js
+          node Tests/DeepSeekAdapterSmoke.js
+          node Tests/ChatGPTAdapterSmoke.js
+          node --check MacAgent/Resources/workflow-editor.js
+          node --check MacAgent/Resources/simple-automation.js
+          node Tests/SimpleAutomationSmoke.js /tmp/macagent-simple-workflow.json
+          node Tests/WorkflowEditorSmoke.js /tmp/macagent-editor-workflow.json
+          zsh -n Scripts/build-installer.sh
+          zsh -n Scripts/install-update.sh
+          zsh Scripts/build-installer.sh
+          test -f build/MacAgent.app/Contents/Resources/safari.applescript
+          test -f build/MacAgent.app/Contents/Resources/workflow-editor.js
+          /usr/bin/osacompile -o /tmp/macagent-safari.scpt MacAgent/Resources/safari.applescript
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift Tests/SessionStoreSmoke.swift -o build/session-smoke
+          ./build/session-smoke
+          swiftc -parse-as-library -framework AppKit MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift MacAgent/App/SafariController.swift Tests/SafariLiteralSmoke.swift -o build/safari-literal-smoke
+          ./build/safari-literal-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/WorkflowSmoke.swift -o build/workflow-smoke
+          ./build/workflow-smoke /tmp/macagent-editor-workflow.json
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/AIServiceSmoke.swift -o build/ai-service-smoke
+          ./build/ai-service-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/PromptLibrarySmoke.swift -o build/prompt-library-smoke
+          ./build/prompt-library-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/DataStoreSmoke.swift -o build/data-store-smoke
+          ./build/data-store-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/ChildWorkflowSmoke.swift -o build/child-workflow-smoke
+          ./build/child-workflow-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/RecoverySmoke.swift -o build/recovery-smoke
+          ./build/recovery-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift MacAgent/App/AdapterStudio.swift MacAgent/App/Workspaces.swift Tests/DiagnosticsSmoke.swift -o build/diagnostics-smoke
+          ./build/diagnostics-smoke
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/SemanticsSmoke.swift -o build/semantics-smoke
+          ./build/semantics-smoke /tmp/macagent-simple-workflow.json
+          zsh Tests/UpdaterSmoke.sh
+          plutil -lint build/MacAgent.app/Contents/Info.plist
+      - name: Validate actual update ZIP
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          swiftc -target x86_64-apple-macosx14.0 -sdk "$(xcrun --sdk macosx --show-sdk-path)" -parse-as-library -framework AppKit -framework Combine -framework CryptoKit MacAgent/App/UpdateManager.swift Tests/UpdaterPackageSmokeTest.swift -o build/updater-package-smoke
+          ./build/updater-package-smoke "build/MacAgent-$VERSION-intel.zip" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacAgent-intel
+          path: |
+            build/*.dmg
+            build/*-intel.zip
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MacAgent-intel
+          path: dist
+      - name: Publish new version only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$TAG" "dist/MacAgent-$VERSION.dmg" "dist/MacAgent-$VERSION-intel.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MacAgent $VERSION" --notes "Intel macOS 14.0+ (Sonoma). Ad-hoc signed, not notarized."

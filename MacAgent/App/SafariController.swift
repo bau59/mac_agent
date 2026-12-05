@@ -1,0 +1,118 @@
+import AppKit
+import Foundation
+
+/// Runs fixed Apple Events on the main thread (NSAppleScript requirement).
+/// Window ID + tab position + expected URL guard against most stale references.
+final class SafariController: WorkflowBrowser {
+    var running: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").isEmpty }
+    func launch() throws { _ = try run("launch") }
+    func snapshot() throws -> BrowserSnapshot {
+        guard running else { return BrowserSnapshot(running: false, windows: []) }
+        let result = try run("list")
+        var windows: [BrowserWindow] = []
+        for i in 0..<result.numberOfItems {
+            guard let w = result.atIndex(i + 1), w.numberOfItems == 3,
+                  let id = w.atIndex(1), let active = w.atIndex(2), let rows = w.atIndex(3) else {
+                throw AgentError.message("Safari вернул неизвестную структуру окон.")
+            }
+            var tabs: [BrowserTab] = []
+            for j in 0..<rows.numberOfItems {
+                guard let t = rows.atIndex(j + 1), t.numberOfItems == 3, let idx = t.atIndex(1) else {
+                    throw AgentError.message("Safari вернул неизвестную структуру вкладок.")
+                }
+                tabs.append(BrowserTab(index: Int(idx.int32Value), title: t.atIndex(2)?.stringValue ?? "",
+                                       url: t.atIndex(3)?.stringValue ?? ""))
+            }
+            windows.append(BrowserWindow(id: Int(id.int32Value), activeIndex: Int(active.int32Value), tabs: tabs))
+        }
+        return BrowserSnapshot(running: true, windows: windows)
+    }
+    func open(url: String, windowID: Int) throws {
+        guard BrowserURL.allowed(url) else { throw AgentError.message("Требуется HTTP(S)-адрес без логина и пароля.") }
+        _ = try run("open", windowID: windowID, payload: url)
+    }
+    func tabAction(_ action: String, windowID: Int, index: Int, expectedURL: String) throws {
+        guard running else { throw AgentError.message("Safari не запущен.") }
+        guard ["select", "close"].contains(action), windowID > 0, index > 0 else { throw AgentError.message("Неверная вкладка.") }
+        _ = try run(action, windowID: windowID, index: index, expectedURL: expectedURL)
+    }
+    func javascript(windowID: Int, index: Int, expectedURL: String, source: String) throws -> Any {
+        guard running, windowID > 0, index > 0, BrowserURL.allowed(expectedURL) else { throw AgentError.message("Выберите открытую HTTP(S)-вкладку.") }
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, source.utf8.count <= 128_000 else { throw AgentError.message("Введите JavaScript до 128 КБ.") }
+        // The user supplies a function body, not AppleScript. The returned envelope
+        // is always JSON; asynchronous promises are deliberately not awaited.
+        let js = """
+        (() => { try {
+          const value = (() => {
+        \(source)
+          })();
+          if (value && typeof value.then === 'function') throw new Error('Promise не поддерживается: используйте синхронный код.');
+          return JSON.stringify({ok:true,value:value===undefined?null:value});
+        } catch(e) { return JSON.stringify({ok:false,error:String(e)}); } })()
+        """
+        let reply = try run("javascript", windowID: windowID, index: index, expectedURL: expectedURL, payload: js)
+        guard let raw = reply.stringValue, raw.utf8.count <= 2_000_000,
+              let data = raw.data(using: .utf8),
+              let envelope = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+              let ok = envelope["ok"] as? Bool else {
+            throw AgentError.message("Ответ JS отсутствует, превышает 2 МБ или не является JSON.")
+        }
+        guard ok else { throw AgentError.message(envelope["error"] as? String ?? "Ошибка JavaScript.") }
+        return envelope["value"] ?? NSNull()
+    }
+    func navigate(windowID:Int,index:Int,expectedURL:String,url:String) throws {
+        guard running,windowID>0,index>0,BrowserURL.allowed(expectedURL),BrowserURL.allowed(url) else {throw AgentError.message("Неверный переход Safari.")}
+        _=try run("navigate",windowID:windowID,index:index,expectedURL:expectedURL,payload:url)
+    }
+    func workflowOpen(url: String) throws -> Int {
+        guard BrowserURL.allowed(url) else { throw AgentError.message("Требуется HTTP(S)-адрес.") }
+        return Int(try run("newWindow", payload:url).int32Value)
+    }
+    func restore(_ session: SavedSession) throws -> Int {
+        guard !session.windows.isEmpty, session.windows.count <= 20, session.tabCount <= 200,
+              session.windows.allSatisfy({ !$0.urls.isEmpty && $0.urls.allSatisfy(BrowserURL.allowed) &&
+                  (1...$0.urls.count).contains($0.activeIndex) }) else { throw AgentError.message("Сессия содержит неверные адреса или превышает лимит.") }
+        var opened = 0
+        do {
+            for window in session.windows {
+                let id = Int(try run("newWindow", payload: window.urls[0]).int32Value)
+                opened += 1
+                guard id > 0 else { throw AgentError.message("Safari не вернул ID созданного окна.") }
+                for url in window.urls.dropFirst() {
+                    try open(url: url, windowID: id)
+                    opened += 1
+                }
+                _ = try run("restoreSelect", windowID: id, index: window.activeIndex)
+            }
+            return opened
+        } catch {
+            throw AgentError.message("Восстановление прервано. Открыто вкладок: \(opened). Уже открытые вкладки не закрывались. \(error.localizedDescription)")
+        }
+    }
+    private func run(_ operation: String, windowID: Int = 0, index: Int = 0, expectedURL: String = "", payload: String = "") throws -> NSAppleEventDescriptor {
+        guard let url = Bundle.main.url(forResource: "safari", withExtension: "applescript") else { throw AgentError.message("Не найден ресурс Safari.") }
+        let handlers = try String(contentsOf: url, encoding: .utf8)
+        let source = "on run\nreturn my dispatchCommand(\(try Self.literal(operation)), \(windowID), \(index), \(try Self.literal(expectedURL)), \(try Self.literal(payload)))\nend run\n" + handlers
+        guard let script = NSAppleScript(source: source) else { throw AgentError.message("Не удалось создать AppleScript.") }
+        var details: NSDictionary?
+        let result = script.executeAndReturnError(&details)
+        if let details {
+            let code = details[NSAppleScript.errorNumber] as? Int ?? 0
+            let message = details[NSAppleScript.errorMessage] as? String ?? "Apple Events error"
+            if code == -1743 { throw AgentError.message("Разрешите MacAgent управлять Safari в Системных настройках → Конфиденциальность и безопасность → Автоматизация.") }
+            if code == -1712 { throw AgentError.message("Safari не ответил вовремя. Действие могло выполниться; обновите список вкладок.") }
+            throw AgentError.message("Safari (\(code)): \(message)")
+        }
+        return result
+    }
+    static func literal(_ text: String) throws -> String {
+        guard !text.unicodeScalars.contains(where: { $0.value < 32 && ![9,10,13].contains($0.value) }) else {
+            throw AgentError.message("Недопустимый управляющий символ.")
+        }
+        return "\"" + text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\t", with: "\\t") + "\""
+    }
+}
