@@ -117,10 +117,11 @@ function macAgentChatGPT(input,op){
    const existing=norm(editor.innerText),wanted=norm(input.prompt);
    if(existing===wanted)return {prepared:true};
    if(existing){
-     const owned=read(draftKey);
-     if(!fresh||!owned?.confirmed||existing!==norm(owned.confirmed)||!owned.path)throw Error('В поле есть другой черновик. Не отправляю и не удаляю его.');
-     editor.focus();const range=document.createRange();range.selectNodeContents(editor);const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);
-     if(!document.execCommand('delete')||norm(editor.innerText))throw Error('Не удалось очистить подтверждённый старый черновик.');
+     // Replace only the verified active composer, never conversation history.
+     editor.focus();const range=document.createRange();range.selectNodeContents(editor);const sel=window.getSelection();
+     if(!sel)throw Error('Не удалось выделить старый черновик.');
+     sel.removeAllRanges();sel.addRange(range);
+     if(!document.execCommand('delete')||norm(editor.innerText))throw Error('Не удалось очистить старый черновик.');
    }
    editor.focus();
    if(!document.execCommand('insertText',false,input.prompt)||norm(editor.innerText)!==wanted)throw Error('Текст не подтверждён после вставки.');

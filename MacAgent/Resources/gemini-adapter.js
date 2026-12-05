@@ -70,8 +70,13 @@ function macAgentGemini(input,op){
    const existing=norm(editor.innerText),wanted=norm(input.prompt);
    if(!wanted)throw Error('Пустой запрос.');
    if(existing===wanted)return {prepared:true};
-   if(existing)throw Error('Сохранён чужой черновик. Не очищаю его.');
    editor.focus();
+   if(existing){
+     const range=document.createRange();range.selectNodeContents(editor);const sel=window.getSelection();
+     if(!sel)throw Error('Не удалось выделить старый черновик.');
+     sel.removeAllRanges();sel.addRange(range);
+     if(!document.execCommand('delete')||norm(editor.innerText))throw Error('Не удалось очистить старый черновик.');
+   }
    if(!document.execCommand('insertText',false,input.prompt)||norm(editor.innerText)!==wanted)throw Error('Запрос не подтверждён.');
    return {prepared:true};
  }

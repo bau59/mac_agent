@@ -67,8 +67,11 @@ function macAgentDeepSeek(input,op){
    const existing=norm(editor.value),wanted=norm(input.prompt);
    if(!wanted)throw Error('Пустой запрос.');
    if(existing===wanted)return {prepared:true};
-   if(existing)throw Error('Есть другой черновик. Не удаляю его.');
    editor.focus();
+   if(existing){
+     editor.select();
+     if(!document.execCommand('delete')||norm(editor.value))throw Error('Не удалось очистить старый черновик.');
+   }
    if(!document.execCommand('insertText',false,input.prompt)||norm(editor.value)!==wanted)throw Error('Вставка запроса не подтверждена.');
    return {prepared:true};
  }

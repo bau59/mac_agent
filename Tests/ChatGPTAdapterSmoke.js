@@ -34,3 +34,24 @@ assert.equal(adapter({chat:ctx},'inspect').cancelled,true);
 reset();phase='complete';prompt='foreign';assert.equal(adapter({chat:ctx},'inspect').ready,false);
 prompt='read file';global.location.href='https://chatgpt.com/c/abcdef';assert.equal(adapter({chat:ctx},'inspect').ready,false);
 console.log('PASS unified adapter: temporary continuation, accepted text, cancellation, foreign prompt and scope guards');
+
+global.location.href=ctx.url;mem.clear();
+const exit=node({'aria-label':'Exit temporary chat'});
+let selected=false,blockDelete=false,deletes=0,inserts=0;
+editor.focus=()=>{};
+global.window={getSelection:()=>({removeAllRanges:()=>{selected=false},addRange:()=>{selected=true}})};
+document.createRange=()=>({selectNodeContents:n=>assert.equal(n,editor)});
+document.querySelectorAll=q=>q.includes('contenteditable')?[editor]:q==='button'?[exit]:[];
+document.execCommand=(command,_,text)=>{
+  if(command==='delete'){deletes++;assert.ok(selected);if(blockDelete)return false;editor.innerText='';return true;}
+  assert.equal(command,'insertText');inserts++;editor.innerText+=text;return true;
+};
+editor.innerText='old draft';
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(editor.innerText,'our prompt');assert.equal(deletes,1);assert.equal(inserts,1);
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(deletes,1);assert.equal(inserts,1);
+editor.innerText='another draft';blockDelete=true;
+assert.throws(()=>adapter({chat:ctx,prompt:'our prompt'},'prepare'),/очистить/);
+assert.equal(inserts,1);
+console.log('PASS ChatGPT: replace old composer text; no duplicate insertion; failed clear does not send');

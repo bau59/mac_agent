@@ -33,3 +33,23 @@ for(let i=1;i<=12;i++){
   assert.equal(adapter({chat:ctx},'inspect').count,i);
 }
 console.log('PASS Gemini: exact accepted query, stable turn identity, incomplete/foreign/old response rejection, temporary scope, new chat and 12 consecutive responses');
+
+global.location.href=ctx.url;mem.clear();turnExists=false;
+document.querySelectorAll=s=>s==='button'?[toggle]:s.includes('.ql-editor')?[editor]:s.includes('bard-mode-menu-button')?[mode]:[];
+let selected=false,blockDelete=false,deletes=0,inserts=0;
+editor.focus=()=>{};
+global.window={getSelection:()=>({removeAllRanges:()=>{selected=false},addRange:()=>{selected=true}})};
+document.createRange=()=>({selectNodeContents:n=>assert.equal(n,editor)});
+document.execCommand=(command,_,text)=>{
+  if(command==='delete'){deletes++;assert.ok(selected);if(blockDelete)return false;editor.innerText='';return true;}
+  assert.equal(command,'insertText');inserts++;editor.innerText+=text;return true;
+};
+editor.innerText='old draft';
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(editor.innerText,'our prompt');assert.equal(deletes,1);assert.equal(inserts,1);
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(deletes,1);assert.equal(inserts,1);
+editor.innerText='another draft';blockDelete=true;
+assert.throws(()=>adapter({chat:ctx,prompt:'our prompt'},'prepare'),/очистить/);
+assert.equal(inserts,1);
+console.log('PASS Gemini: replace old composer text; no duplicate insertion; failed clear does not send');

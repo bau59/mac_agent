@@ -27,3 +27,20 @@ prompt='read file';assert.equal(adapter({chat:ctx},'inspect').count,2);
 global.location.href=ctx.url;rowsVisible=false;assert.deepEqual(adapter({chat:ctx},'inspect'),{ready:true,busy:false,count:0,text:''});
 global.location.href='https://example.com/';assert.equal(adapter({chat:ctx},'inspect').ready,false);
 console.log('PASS DeepSeek: owned pair, complete response, stop/old/foreign rejection, new chat');
+
+global.location.href=ctx.url;mem.clear();rowsVisible=false;
+let selected=false,blockDelete=false,deletes=0,inserts=0;
+editor.focus=()=>{};editor.select=()=>{selected=true};
+document.execCommand=(command,_,text)=>{
+  if(command==='delete'){deletes++;assert.ok(selected);if(blockDelete)return false;editor.value='';return true;}
+  assert.equal(command,'insertText');inserts++;editor.value+=text;return true;
+};
+editor.value='old draft';
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(editor.value,'our prompt');assert.equal(deletes,1);assert.equal(inserts,1);
+assert.deepEqual(adapter({chat:ctx,prompt:'our prompt'},'prepare'),{prepared:true});
+assert.equal(deletes,1);assert.equal(inserts,1);
+editor.value='another draft';blockDelete=true;
+assert.throws(()=>adapter({chat:ctx,prompt:'our prompt'},'prepare'),/очистить/);
+assert.equal(inserts,1);
+console.log('PASS DeepSeek: replace old composer text; no duplicate insertion; failed clear does not send');
