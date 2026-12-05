@@ -12,7 +12,7 @@ swiftc -target x86_64-apple-macosx14.0 -sdk "$SDK" -parse-as-library \
   "$ROOT/MacAgent/App/MacAgentApp.swift" "$ROOT/MacAgent/App/UpdateManager.swift" "$ROOT/MacAgent/App/Runtime.swift" "$ROOT/MacAgent/App/SessionStore.swift" "$ROOT/MacAgent/App/SafariController.swift" "$ROOT/MacAgent/App/BrowserBridge.swift" "$ROOT/MacAgent/App/WorkflowEngine.swift" "$ROOT/MacAgent/App/AIService.swift" "$ROOT/MacAgent/App/RunHistory.swift" "$ROOT/MacAgent/App/Scheduler.swift" "$ROOT/MacAgent/App/LocalWire.swift" "$ROOT/MacAgent/App/LocalAPI.swift" "$ROOT/MacAgent/App/TunnelManager.swift" "$ROOT/MacAgent/App/AdapterStudio.swift" "$ROOT/MacAgent/App/PromptLibrary.swift" "$ROOT/MacAgent/App/DataStore.swift" "$ROOT/MacAgent/App/Workspaces.swift" "$ROOT/MacAgent/App/Autonomy.swift" -o "$APP/Contents/MacOS/MacAgent"
 swiftc -target x86_64-apple-macosx14.0 -sdk "$SDK" "$ROOT/MacAgent/App/SessionStore.swift" "$ROOT/MacAgent/App/LocalWire.swift" "$ROOT/MacAgent/MCP/main.swift" -o "$APP/Contents/MacOS/macagent-mcp"
 cp "$ROOT/MacAgent/Resources/Info.plist" "$APP/Contents/Info.plist"
-cp "$ROOT/MacAgent/Resources/"{app.html,app.css,app.js,workflow-editor.js,simple-automation.js,chatgpt-adapter.js,gemini-adapter.js,deepseek-adapter.js,safari.applescript} "$ROOT/Scripts/install-update.sh" "$APP/Contents/Resources/"
+cp "$ROOT/MacAgent/Resources/"{app.html,app.css,app.js,workflow-editor.js,simple-automation.js,workflow-authoring.txt,chatgpt-adapter.js,gemini-adapter.js,deepseek-adapter.js,safari.applescript} "$ROOT/Scripts/install-update.sh" "$APP/Contents/Resources/"
 zsh "$ROOT/Scripts/bundle-tunnel.sh" "$APP"
 # Verify the actual Mach-O deployment target of every shipped executable.
 for binary in "$APP/Contents/MacOS/"{MacAgent,macagent-mcp,tunnel-client}; do

@@ -1,0 +1,16 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const editor=require('../MacAgent/Resources/workflow-editor.js');
+const prompt=fs.readFileSync(require('node:path').join(__dirname,'../MacAgent/Resources/workflow-authoring.txt'),'utf8');
+for(const type of Object.keys(editor.specs))assert.ok(prompt.includes('- '+type+':'),'Missing contract block '+type);
+const plan={version:1,name:'Draft',maxSeconds:60,steps:[{type:'log',message:'test'}]};
+const raw=JSON.stringify(plan);
+assert.equal(editor.normalizeImport('  '+raw+'  '),raw);
+assert.equal(editor.normalizeImport('\x60\x60\x60json\n'+raw+'\n\x60\x60\x60'),raw);
+assert.equal(editor.normalizeImport('\x60\x60\x60json\r\n'+raw+'\r\n\x60\x60\x60'),raw);
+assert.throws(()=>editor.normalizeImport('explanation '+raw));
+assert.throws(()=>editor.normalizeImport(JSON.stringify({...plan,steps:[]})));
+assert.throws(()=>editor.normalizeImport(JSON.stringify({...plan,steps:[{type:'invalid'}]})));
+assert.throws(()=>editor.normalizeImport(JSON.stringify({...plan,steps:[{type:'log',message:'x'.repeat(256001)}]})));
+console.log('Workflow authoring smoke passed');

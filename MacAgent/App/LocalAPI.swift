@@ -11,13 +11,49 @@ final class LocalAPI {
     private var token=""
     private var grants:[String:QueuedWorkflow]=[:]
     private var reports=false
+    private var draftsEnabled=false
+    private var drafts:[[String:String]]=[]
     private var requests:[String:[String:Any]]=[:]
     private let io=DispatchQueue(label:"macagent.local-api")
     private let capacity=DispatchSemaphore(value:4)
     private var socketPath:URL?
     private var tokenPath:URL?
     func status()->[String:Any] {
-        ["enabled":listener != nil,"workflows":grants.keys.sorted(),"reports":reports]
+        ["enabled":listener != nil,"workflows":grants.keys.sorted(),"reports":reports,"draftsEnabled":draftsEnabled,"draftCount":drafts.count]
+    }
+    // The authoring contract is packaged once; UI and MCP use exactly the same resource.
+    static func authoringPrompt() throws -> String {
+        guard let url=Bundle.main.url(forResource:"workflow-authoring",withExtension:"txt") else {
+            throw AgentError.message("Не найден контракт генератора сценариев.")
+        }
+        return try String(contentsOf:url,encoding:.utf8)
+    }
+    func allowDrafts(_ enabled:Bool) throws {
+        guard !enabled || listener != nil else {throw AgentError.message("Сначала подключите API или туннель.")}
+        draftsEnabled=enabled
+    }
+    func localDrafts()->[[String:String]] {
+        drafts.map { $0.filter { $0.key != "source" } }
+    }
+    func localDraft(_ id:String) throws -> String {
+        guard let row=drafts.first(where:{$0["id"]==id}),let source=row["source"] else {throw AgentError.message("Черновик не найден.")}
+        return source
+    }
+    func removeDraft(_ id:String) throws {
+        guard let index=drafts.firstIndex(where:{$0["id"]==id}) else {throw AgentError.message("Черновик не найден.")}
+        drafts.remove(at:index)
+    }
+    private func submitDraft(_ source:String) throws -> [String:Any] {
+        guard draftsEnabled else {throw AgentError.message("Приём черновиков MCP не разрешён локально.")}
+        guard !WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Устанавливается обновление.")}
+        let plan=try WorkflowPlan(source)
+        if let prior=drafts.first(where:{$0["source"]==source}),let id=prior["id"] {
+            return ["draft_id":id,"name":plan.name,"state":"draft","executed":false,"saved":false]
+        }
+        guard drafts.count<10 else {throw AgentError.message("Лимит: 10 черновиков. Удалите ненужные локально.")}
+        let id=UUID().uuidString
+        drafts.append(["id":id,"name":plan.name,"source":source])
+        return ["draft_id":id,"name":plan.name,"state":"draft","executed":false,"saved":false]
     }
     func approvedJobs()->[QueuedWorkflow] {grants.values.sorted{$0.name<$1.name}}
     func enable(names:[String],reports:Bool,approved:[QueuedWorkflow]?=nil) throws {
@@ -76,7 +112,7 @@ final class LocalAPI {
         }
     }
     func disable() {
-        generation=UUID();token="";grants=[:];requests=[:];reports=false
+        generation=UUID();token="";grants=[:];requests=[:];reports=false;draftsEnabled=false
         listener?.cancel();listener=nil
         if let socketPath {try? FileManager.default.removeItem(at:socketPath)}
         if let tokenPath {try? FileManager.default.removeItem(at:tokenPath)}
@@ -131,6 +167,13 @@ final class LocalAPI {
                 let studio=try AdapterStudio.local()
                 let draft=try studio.submit(taskID:id,raw:WorkflowPlan.text(args,"profile"),remote:true)
                 result=["draft_id":draft.uuidString,"state":"draft","executed":false]
+            case "workflow.schema":
+                result=["version":1,"authoring_prompt":try Self.authoringPrompt(),"max_request_bytes":LocalWire.maxRequest,"drafts_enabled":draftsEnabled]
+            case "workflow.validate":
+                let plan=try WorkflowPlan(WorkflowPlan.text(args,"source"))
+                result=["valid":true,"name":plan.name,"scope":"structure_only","executed":false]
+            case "workflow.submit":
+                result=try submitDraft(WorkflowPlan.text(args,"source"))
             case "workflows.list": result=grants.keys.sorted()
             case "workflow.status":
                 let current=WorkflowEngine.shared.status()

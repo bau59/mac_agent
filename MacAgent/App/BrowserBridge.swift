@@ -251,6 +251,24 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "tunnel.stop": TunnelManager.shared.stop();return TunnelManager.shared.status()
         case "tunnel.forget": try TunnelManager.shared.forget();return true
         case "api.status": return LocalAPI.shared.status()
+        case "api.drafts.enable":
+            guard let enabled=input["enabled"] as? Bool else {throw AgentError.message("Неверное разрешение.")}
+            if enabled {
+                let alert=NSAlert()
+                alert.messageText="Разрешить приём черновиков MCP?"
+                alert.informativeText="Внешний клиент сможет передать до 10 черновиков. Они не сохраняются как сценарии, не запускаются и не получают разрешение API. Разрешение действует до отключения API."
+                alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
+                guard alert.runModal() == .alertFirstButtonReturn else {return LocalAPI.shared.status()}
+            }
+            try LocalAPI.shared.allowDrafts(enabled);return LocalAPI.shared.status()
+        case "api.drafts.list": return LocalAPI.shared.localDrafts()
+        case "api.drafts.get": return try LocalAPI.shared.localDraft(string("id"))
+        case "api.drafts.delete": try LocalAPI.shared.removeDraft(string("id"));return true
+        case "workflow.authoring.copy":
+            let prompt=try LocalAPI.authoringPrompt()
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(prompt,forType:.string) else {throw AgentError.message("Не удалось скопировать промпт.")}
+            return true
         case "api.enable":
             guard let names=input["names"] as? [String],let reports=input["reports"] as? Bool else {throw AgentError.message("Неверные разрешения API.")}
             try LocalAPI.shared.enable(names:names,reports:reports);return LocalAPI.shared.status()

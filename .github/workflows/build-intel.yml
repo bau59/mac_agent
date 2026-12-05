@@ -33,11 +33,13 @@ jobs:
           node --check MacAgent/Resources/simple-automation.js
           node Tests/SimpleAutomationSmoke.js /tmp/macagent-simple-workflow.json
           node Tests/WorkflowEditorSmoke.js /tmp/macagent-editor-workflow.json
+          node Tests/WorkflowAuthoringSmoke.js
           zsh -n Scripts/build-installer.sh
           zsh -n Scripts/install-update.sh
           zsh Scripts/build-installer.sh
           test -f build/MacAgent.app/Contents/Resources/safari.applescript
           test -f build/MacAgent.app/Contents/Resources/workflow-editor.js
+          test -f build/MacAgent.app/Contents/Resources/workflow-authoring.txt
           /usr/bin/osacompile -o /tmp/macagent-safari.scpt MacAgent/Resources/safari.applescript
           swiftc -parse-as-library MacAgent/App/SessionStore.swift Tests/SessionStoreSmoke.swift -o build/session-smoke
           ./build/session-smoke

@@ -72,7 +72,7 @@ function go(page) {
   if (page === 'services') work(refreshServices);
   if (page === 'scheduler') refreshScheduler(true).catch(e=>status(String(e?.message||e),true));
   if (page === 'history') refreshHistory().catch(e=>status(String(e?.message||e),true));
-  if (page === 'workflows') { refreshWorkflowList().catch(e=>status(String(e),true)); pollWorkflow(); }
+  if (page === 'workflows') { refreshWorkflowList().catch(e=>status(String(e),true)); pollWorkflow(); if(!byId('workflowAuthoring').hidden&&!workflowActive)refreshWorkflowDrafts().catch(e=>status(String(e?.message||e),true)); }
 }
 for (const item of buttons) item.addEventListener('click', () => go(item.dataset.page));
 document.querySelectorAll('[data-go]').forEach(item => item.addEventListener('click', () => go(item.dataset.go)));
@@ -212,13 +212,55 @@ byId('workflowNew').addEventListener('click',()=>{
 byId('workflowBlank').addEventListener('click',()=>{
   if(replaceWorkflow(JSON.stringify({version:1,name:'Новый сценарий',steps:[]},null,2))) byId('workflowSelect').value='';
 });
+byId('workflowAuthoringToggle').addEventListener('click',()=>{
+  const panel=byId('workflowAuthoring');panel.hidden=!panel.hidden;
+  if(!panel.hidden)refreshWorkflowDrafts().catch(e=>status(String(e?.message||e),true));
+});
+byId('workflowAuthoringCopy').addEventListener('click',()=>work(()=>rpc('workflow.authoring.copy'),'AI-промпт скопирован'));
+async function openImportedWorkflow(value){
+  if(busy||workflowActive)return false;
+  let raw;
+  busy=true;controls();
+  try{
+    raw=WorkflowEditor.normalizeImport(value);
+    await rpc('workflow.validate',{source:raw});
+  }catch(e){status(String(e?.message||e),true);return false;}
+  finally{busy=false;controls();}
+  if(!replaceWorkflow(raw)){status('Открытие отменено');return false;}
+  workflowLoadedSource=''; // The imported JSON is an unsaved draft, not a saved baseline.
+  byId('workflowSelect').value='';
+  byId('workflowAuthoring').hidden=true;
+  status('Черновик открыт. Проверьте и сохраните сценарий.');
+  return true;
+}
+byId('workflowImport').addEventListener('click',async()=>{
+  if(await openImportedWorkflow(byId('workflowImportSource').value))byId('workflowImportSource').value='';
+});
+async function refreshWorkflowDrafts(){
+  const rows=await rpc('api.drafts.list'),root=byId('workflowDraftList');
+  root.replaceChildren();
+  for(const row of rows){
+    const line=el('div',undefined,'toolbar');
+    line.append(el('strong',row.name),button('Открыть JSON',async()=>{
+      try{const source=await rpc('api.drafts.get',{id:row.id});await openImportedWorkflow(source);}
+      catch(e){status(String(e?.message||e),true);}
+    }),button('Удалить',()=>{if(confirm('Удалить только входящий черновик?'))work(async()=>{
+      await rpc('api.drafts.delete',{id:row.id});await refreshWorkflowDrafts();
+    });}));
+    root.append(line);
+  }
+  if(!rows.length)root.append(el('p','Нет входящих черновиков.'));
+  controls();
+}
+byId('workflowDraftRefresh').addEventListener('click',()=>work(refreshWorkflowDrafts));
 byId('workflowValidate').addEventListener('click',()=>work(async()=>{
   if(workflowEditor.hasDraft())throw new Error('Примените параметры блока.');
   await rpc('workflow.validate',{source:byId('workflowSource').value});
 },'JSON сценария проверен'));
 byId('workflowSave').addEventListener('click',()=>work(async()=>{
   const source=byId('workflowSource').value, name=JSON.parse(source).name;
-  if (Object.hasOwn(savedWorkflows,name) && !confirm('Перезаписать сценарий '+name+'?')) return;
+  const current=await rpc('workflow.list');
+  if (Object.hasOwn(current,name) && !confirm('Перезаписать сценарий '+name+'?')) return;
   if(workflowEditor.hasDraft())throw new Error('Примените параметры блока.');
   await rpc('workflow.save',{source}); workflowLoadedSource=source; await refreshWorkflowList(); byId('workflowSelect').value=name;
 },'Сценарий сохранён'));
@@ -470,9 +512,16 @@ async function refreshAPI(reload=false){
   }
   for(const input of root.querySelectorAll('input'))input.disabled=s.enabled;
   byId('apiReports').disabled=s.enabled;
+  byId('apiDraftState').textContent=(s.draftsEnabled?'Приём разрешён':'Приём выключен')+' · входящих черновиков: '+(s.draftCount??0);
   byId('apiState').textContent=s.enabled?'Включён · сценарии: '+(s.workflows.join(', ')||'нет')+' · отчёты: '+(s.reports?'да':'нет'):'Выключен';
 }
 byId('apiRefresh').addEventListener('click',()=>refreshAPI(true).catch(e=>status(String(e?.message||e),true)));
+byId('apiDraftEnable').addEventListener('click',()=>work(async()=>{
+  await rpc('api.drafts.enable',{enabled:true});await refreshAPI();
+}));
+byId('apiDraftDisable').addEventListener('click',()=>work(async()=>{
+  await rpc('api.drafts.enable',{enabled:false});await refreshAPI();
+}));
 byId('apiEnable').addEventListener('click',()=>work(async()=>{
   if(apiEnabled)throw new Error('Сначала отключите API.');
   const names=[...byId('apiWorkflowChoices').querySelectorAll('input:checked')].map(n=>n.value),reports=byId('apiReports').checked;

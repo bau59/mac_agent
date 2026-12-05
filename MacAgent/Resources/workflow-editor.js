@@ -79,6 +79,16 @@ const WorkflowEditor = (() => {
     return count;
   }
   function parse(raw) { const plan=JSON.parse(raw); inspect(plan); return plan; }
+  function normalizeImport(value) {
+    if(typeof value!=='string')throw new Error('Вставьте JSON сценария.');
+    let raw=value.trim();
+    const fenced=raw.match(/^\x60\x60\x60json\s*\r?\n([\s\S]*?)\r?\n\x60\x60\x60$/i);
+    if(fenced)raw=fenced[1].trim();
+    if(new TextEncoder().encode(raw).length>256000)throw new Error('JSON превышает 256000 байт.');
+    const plan=parse(raw);
+    if(!plan.steps.length)throw new Error('Сценарий должен содержать блоки.');
+    return raw;
+  }
   function serialize(plan) { inspect(plan); return JSON.stringify(plan,null,2); }
   // Paths alternate step index / branch key, rooted at plan.steps.
   function listAt(plan,path) {
@@ -620,6 +630,6 @@ const WorkflowEditor = (() => {
       mode:()=>mode
     };
   }
-  return {specs,create,parse,serialize,inspect,listAt,stepAt,edit,collect,applyFields,summary,graphLayout,edgePath,mount};
+  return {specs,create,parse,normalizeImport,serialize,inspect,listAt,stepAt,edit,collect,applyFields,summary,graphLayout,edgePath,mount};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=WorkflowEditor;
