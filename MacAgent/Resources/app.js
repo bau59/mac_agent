@@ -12,9 +12,13 @@ const el = (tag, text, className) => {
 };
 const button = (text, action) => {
   const node = el('button', text);
+  if(/^(Удалить|Закрыть|Отключить|Остановить|Стоп)(?:\s|$)/.test(text))node.classList.add('danger');
   node.addEventListener('click', action);
   return node;
 };
+function setTone(id,tone='neutral') {
+  byId(id).dataset.tone=tone;
+}
 function status(message, error = false) {
   byId('status').textContent = message;
   byId('status').title = message;
@@ -56,8 +60,9 @@ function go(page) {
   for (const item of buttons) {
     const active = item.dataset.page === page;
     item.classList.toggle('active', active);
+    if(active)item.setAttribute('aria-current','page');else item.removeAttribute('aria-current');
     byId(item.dataset.page).hidden = !active;
-    if (active) byId('title').textContent = item.textContent;
+    if (active) byId('title').textContent = item.textContent.trim();
   }
   if (['browser','workflows','services','studio','projects','sessions','prompts','data'].includes(page)) byId('advancedNav').open=true;
   if (page === 'automations') refreshSimple().catch(e=>status(String(e?.message||e),true));
@@ -82,6 +87,7 @@ function choose(tab, windowID) {
 }
 function renderBrowser() {
   byId('browserState').textContent = snapshot.running ? 'Запущен · окон: ' + snapshot.windows.length : 'Не запущен';
+  setTone('browserState',snapshot.running?'success':'neutral');
   const previousWindow = byId('targetWindow').value;
   byId('targetWindow').replaceChildren(new Option('Текущее окно', '0'));
   const root = byId('windows'); root.replaceChildren();
@@ -408,6 +414,7 @@ async function refreshScheduler(loadWorkflows=false){
   }
   const s=await rpc('scheduler.status');
   byId('schedulerState').textContent=s.enabled?'Включён':'Приостановлен';
+  setTone('schedulerState',s.fault?'danger':s.enabled?'success':'neutral');
   byId('schedulerNote').textContent=[s.note,s.fault].filter(Boolean).join(' · ');
   const root=byId('schedulerSchedules');root.replaceChildren();
   for(const item of s.schedules){
@@ -505,13 +512,15 @@ async function refreshAPI(reload=false){
     root.replaceChildren();
     for(const name of Object.keys(workflows).sort()){
       const label=el('label'),input=el('input');input.type='checkbox';input.value=name;
-      input.checked=s.workflows.includes(name);label.append(input,document.createTextNode(' '+name));root.append(label,el('div'));
+      input.checked=s.workflows.includes(name);label.append(input,document.createTextNode(' '+name));root.append(label);
     }
     if(!root.children.length)root.append(el('p','Нет сохранённых сценариев.'));
     byId('apiReports').checked=s.reports;
   }
   for(const input of root.querySelectorAll('input'))input.disabled=s.enabled;
   byId('apiReports').disabled=s.enabled;
+  setTone('apiState',s.enabled?'success':'neutral');
+  setTone('apiDraftState',s.draftsEnabled?'success':'neutral');
   byId('apiDraftState').textContent=(s.draftsEnabled?'Приём разрешён':'Приём выключен')+' · входящих черновиков: '+(s.draftCount??0);
   byId('apiState').textContent=s.enabled?'Включён · сценарии: '+(s.workflows.join(', ')||'нет')+' · отчёты: '+(s.reports?'да':'нет'):'Выключен';
 }
@@ -536,6 +545,7 @@ byId('apiDisable').addEventListener('click',async()=>{
 async function refreshTunnel(){
   try{
     const t=await rpc('tunnel.status');
+    setTone('tunnelState',t.state==='ready'?'success':t.state==='failed'?'danger':['connecting','retrying','stopping'].includes(t.state)?'warning':'neutral');
     byId('tunnelState').textContent=({off:'Выключен',connecting:'Подключение',ready:'Готов (локальная проверка)',retrying:'Переподключение',failed:'Ошибка',stopping:'Останавливается'}[t.state]||t.state)+(t.id?' · '+t.id:'')+(t.detail?' · '+t.detail:'');
   }catch(e){status(String(e?.message||e),true);}
 }
@@ -813,6 +823,8 @@ async function refreshMetrics(){
 }
 async function refreshAutonomy(load=false){
   const a=await rpc('autonomy.status');
+  setTone('autonomyLogin',a.login==='enabled'?'success':a.login==='approval'?'warning':'neutral');
+  setTone('autonomyNotify',a.notifications?'success':'neutral');
   byId('autonomyLogin').textContent='Автозапуск: '+({enabled:'включён',off:'выключен',approval:'требуется разрешение в системных настройках',notFound:'не найдено',unknown:'неизвестно'}[a.login]||a.login);
   if(load){byId('autonomyAwake').checked=a.keepAwake;byId('autonomyTunnelAwake').checked=a.keepTunnelAwake;byId('autonomyRepair').checked=a.autoRepair;const t=await rpc('tunnel.status');byId('tunnelAuto').checked=t.autoConnect;}
   byId('autonomyState').textContent=(a.awake?'Сон удерживается. ':'')+(a.repairDetail||'');
@@ -1005,7 +1017,7 @@ async function refreshSimple(){
     card.append(info,actions);root.append(card);
   }
   if(!root.children.length){
-    const empty=el('div',undefined,'card');empty.append(el('h2','Пока нет автоматизаций'),el('p','Создайте задачу с первым сообщением и сообщением для продолжения.'),button('Создать первую задачу',()=>openSimple(null,null)));root.append(empty);
+    const empty=el('div',undefined,'card empty-state');empty.append(el('h2','Пока нет автоматизаций'),el('p','Создайте задачу с первым сообщением и сообщением для продолжения.'),button('Создать первую задачу',()=>openSimple(null,null)));root.append(empty);
   }
   controls();
 }

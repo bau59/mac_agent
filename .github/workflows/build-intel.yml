@@ -34,6 +34,7 @@ jobs:
           node Tests/SimpleAutomationSmoke.js /tmp/macagent-simple-workflow.json
           node Tests/WorkflowEditorSmoke.js /tmp/macagent-editor-workflow.json
           node Tests/WorkflowAuthoringSmoke.js
+          node Tests/InterfaceStyleSmoke.js
           zsh -n Scripts/build-installer.sh
           zsh -n Scripts/install-update.sh
           zsh Scripts/build-installer.sh
