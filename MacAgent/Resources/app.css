@@ -240,7 +240,7 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 #monitorLive .session-row span { color: var(--ink); font-weight: 600; font-size: 13px; max-width: 100%; }
 #monitorMetrics .session-row span { font-size: 22px; line-height: 1.2; letter-spacing: -.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
 #monitorIssue:empty { display: none; }
-#monitorIssue:not(:empty) { background: var(--warning-bg); color: var(--warning); border-radius: var(--radius-md); padding: 11px 14px; }
+#monitorIssue:not(:empty) { width: 100%; max-width: none; background: var(--warning-bg); color: var(--warning); border-radius: var(--radius-md); padding: 11px 14px; }
 #taskResultPanel { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }
 .simple-events { max-height: 300px; overflow: auto; color: var(--muted); }
 .simple-events div { padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -254,7 +254,13 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 #settings ol { margin: 12px 0; }
 #settings .settings-footnote { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 18px; font-size: 12px; }
 #schedulerWorkflow { display: block; margin: 6px 0 10px; }
-#scheduler .toolbar label input:not([type="checkbox"]) { max-width: 145px; }
+/* Labelled fields use the same baseline rather than wrapping inside a toolbar. */
+.form-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.form-field > span { line-height: 1.4; }
+.schedule-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(145px,190px); align-items: end; gap: 12px; margin: 18px 0 16px; }
+.schedule-fields > label { margin: 0; }
+.schedule-fields > label > input, .schedule-fields > label > select { width: 100%; }
+@media (max-width: 620px) { .schedule-fields { grid-template-columns: minmax(0,1fr); } }
 #historyResponses details { margin: 9px 0; }
 #historyDetail h3 { margin-top: 18px; }
 #serviceSelect, #studioTaskSelect { min-width: 150px; }
@@ -444,8 +450,24 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 @media (max-width: 900px) { #workflows { padding: 10px; } #workflows .wf-topbar { padding: 10px; } #workflows .wf-modebar, #workflows .wf-metabar { padding-inline: 10px; } #workflows #workflowAuthoring { margin: 10px; padding: 14px; } }
 
 /* Parallel execution: explicit run selection and bounded settings. */
-#parallelLimit{flex:0 1 100px;max-width:100px}
+/* Match the outer dimensions of controls in mixed action rows. */
+.toolbar > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.toolbar > select, .schedule-fields input, .schedule-fields select,
+.parallel-controls input {
+  height: var(--control-h); min-height: var(--control-h); padding-block: 8px; line-height: 1.4;
+}
+.run-controls { align-items: center; gap: 10px; }
+.run-controls > button { height: var(--control-h); }
+.run-controls > .status-pill { min-height: var(--control-h); padding-block: 8px; flex: none; border-radius: var(--radius-md); }
+.parallel-controls { align-items: end; gap: 12px; }
+.parallel-controls > label.form-field { display: grid; gap: 6px; align-items: start; }
+#parallelLimit { width: 100%; max-width: 190px; }
+#parallelSave { height: var(--control-h); }
 #workflows #workflowRunSelect{min-width:130px;max-width:270px;min-height:34px;padding-block:6px;font-size:12px;flex:1 1 160px}
-#activeRunSelect{min-width:160px;flex:1 1 230px}
+#activeRunSelect { min-width: 0; flex: 1 1 180px; }
+@media (max-width: 620px) {
+  .run-controls > select { flex-basis: 100%; }
+  .run-controls > button { flex: 1 1 auto; height: auto; }
+}
 
 #activeRunList .session-row{border:1px solid var(--line);border-radius:var(--radius-md);padding:12px 14px;margin:8px 0;background:var(--surface-soft)}

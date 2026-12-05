@@ -14,3 +14,10 @@ for(const selector of ['input[type="checkbox"]:checked','select option','button:
 assert.ok(!/https?:\/\/(?!www\.w3\.org)/.test(css),'external stylesheet resource');
 assert.ok(html.includes("script-src 'self'")&&html.includes("connect-src 'none'"),'CSP changed');
 console.log('Interface contract smoke passed: '+pages.length+' pages, '+ids.length+' DOM IDs');
+
+// Regression coverage for labelled scheduling fields and aligned run controls.
+assert.ok(html.includes('class="schedule-fields"'));
+assert.ok(html.includes('class="toolbar run-controls"'));
+assert.ok(html.includes('class="toolbar parallel-controls"'));
+assert.ok(css.includes('#monitorIssue:not(:empty) { width: 100%; max-width: none;'));
+assert.ok(css.includes('.run-controls > button { height: var(--control-h); }'));
