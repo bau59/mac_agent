@@ -21,22 +21,24 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         if scheduler.updateInProgress && !["workflow.status","history.list","history.get","scheduler.status"].contains(action) {
             replyHandler(nil,"Устанавливается обновление.");return
         }
-        if WorkflowEngine.shared.isRunning && !["workflow.status","workflow.stop","workflow.list","service.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","event.toggle","event.delete","api.status","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
+        if WorkflowScheduler.shared.hasClaim && !["workflow.status","workflow.stop","workflow.start","workflow.list","workflow.save","workflow.delete","workflow.validate","workflow.authoring.copy","attachment.pick","api.drafts.list","api.drafts.get","api.drafts.delete","service.list","prompt.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","scheduler.add","scheduler.enqueue","event.add","event.toggle","event.delete","api.status","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
             replyHandler(nil, "Сценарий выполняется. Дождитесь завершения или остановите его."); return
         }
         if ["workflow.start","workflow.stop","history.resume"].contains(action) {
             Task { @MainActor in
                 do {
-                    if action == "workflow.stop" { WorkflowEngine.shared.stop() }
-                    else if action=="history.resume" {
+                    let scheduler=WorkflowScheduler.shared
+                    if action == "workflow.stop" {
+                        guard let id=request["id"] as? String else {throw AgentError.message("Выберите конкретный запуск.")}
+                        try scheduler.stop(id:id)
+                        replyHandler(scheduler.runStatus(id:id),nil)
+                    } else if action=="history.resume" {
                         guard let id=request["id"] as? String else {throw AgentError.message("Нет ID запуска.")}
-                        try WorkflowScheduler.shared.resume(id:id)
+                        replyHandler(try scheduler.resume(id:id),nil)
                     } else {
-                        guard !WorkflowScheduler.shared.updateInProgress,!WorkflowScheduler.shared.hasClaim else {throw AgentError.message("Планировщик занят или устанавливается обновление.")}
                         guard let raw = request["source"] as? String else { throw AgentError.message("Нет JSON сценария.") }
-                        try WorkflowScheduler.shared.startNow(source:raw)
+                        replyHandler(try scheduler.startNow(source:raw),nil)
                     }
-                    replyHandler(WorkflowEngine.shared.status(),nil)
                 } catch { replyHandler(nil,error.localizedDescription) }
             }
             return
@@ -96,7 +98,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             guard let enabled=input["enabled"] as? Bool else {throw AgentError.message("Неверный параметр.")}
             AutonomyManager.shared.notifications(enabled);return true
         case "monitor.status":
-            let run=WorkflowEngine.shared.status().filter{["id","name","state","executed","phase","step","diagnostic","taskOutcome"].contains($0.key)}
+            let run=WorkflowScheduler.shared.runStatus().filter{["id","name","state","executed","phase","step","diagnostic","taskOutcome"].contains($0.key)}
             return ["run":run,"scheduler":try WorkflowScheduler.shared.status(),"tunnel":TunnelManager.shared.status(),"api":LocalAPI.shared.status(),"autonomy":AutonomyManager.shared.status()]
         case "monitor.summary":
             let store=try historyStore()
@@ -117,7 +119,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             alert.informativeText="Ресурс: \(resource). Существующие сценарии и группы не перезаписываются. Промпт создаёт локальную версию, профиль сервиса сохраняется только как черновик. Никакой код не запускается."
             alert.addButton(withTitle:"Применить");alert.addButton(withTitle:"Отмена")
             guard alert.runModal() == .alertFirstButtonReturn else {return false}
-            guard !WorkflowEngine.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
+            guard !WorkflowScheduler.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
             switch kind {
             case "project":
                 guard resource==package.workspace.id,!(try store.list()).contains(where:{$0.id==resource}) else {throw AgentError.message("Группа уже существует или не найдена.")}
@@ -218,7 +220,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             alert.informativeText="Будет выполнен JavaScript черновика на выбранной вкладке \(profile.startURL). Даже inspect технически может изменять страницу. Проверьте код и используйте отдельный тестовый чат. Отправка не повторяется автоматически."
             alert.addButton(withTitle:"Выполнить тест");alert.addButton(withTitle:"Отмена")
             guard alert.runModal() == .alertFirstButtonReturn else {return ["cancelled":true]}
-            guard !WorkflowEngine.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
+            guard !WorkflowScheduler.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
             let windowID=try number("windowID"),index=try number("index")
             let observation=try AIObservation(browser.javascript(windowID:windowID,index:index,expectedURL:url,source:profile.inspect))
             if !send {
@@ -242,7 +244,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             alert.informativeText="Код будет доступен будущим сценариям и сможет действовать от вашего имени на \(candidate.profile.startURL). Проверка структуры не доказывает безопасность или работоспособность. Активируйте только проверенный код. Уже сохранённые расписания и MCP-разрешения не обновятся."
             alert.addButton(withTitle:"Активировать");alert.addButton(withTitle:"Отмена")
             guard alert.runModal() == .alertFirstButtonReturn else {return false}
-            guard !WorkflowEngine.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
+            guard !WorkflowScheduler.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Дождитесь завершения операции.")}
             try studio.activate(candidate);return true
         case "tunnel.status": return TunnelManager.shared.status()
         case "tunnel.setup":
@@ -279,6 +281,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             try WorkflowScheduler.shared.toggleEvent(id:uuid(),enabled:enabled);return true
         case "event.delete": try WorkflowScheduler.shared.deleteEvent(id:uuid());return true
         case "scheduler.status": return try WorkflowScheduler.shared.status()
+        case "scheduler.parallelLimit": try WorkflowScheduler.shared.setParallelLimit(number("limit"));return true
         case "scheduler.enabled":
             guard let enabled=input["enabled"] as? Bool else {throw AgentError.message("Не указан enabled.")}
             try WorkflowScheduler.shared.setEnabled(enabled);return true
@@ -313,22 +316,28 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             try WorkflowEngine.shared.prepareHistory(store)
             try store.delete(string("id")); return true
         case "attachment.pick":
-            guard !WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Планировщик занят.")}
+            guard !WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Устанавливается обновление.")}
             let panel=NSOpenPanel()
             panel.title="Вложения ChatGPT"
             panel.message="Выбранные файлы копируются в MacAgent и будут отправляться в ChatGPT при запуске сценария. До 20 МБ на файл, 50 МБ на сообщение."
             panel.canChooseFiles=true;panel.canChooseDirectories=false;panel.allowsMultipleSelection=true
             guard panel.runModal() == .OK else{return [] as [[String:Any]]}
-            guard !WorkflowEngine.shared.isRunning,!WorkflowScheduler.shared.hasClaim,!WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Во время выбора начался другой запуск.")}
+            guard !WorkflowScheduler.shared.updateInProgress else {throw AgentError.message("Устанавливается обновление.")}
             return try AIFileStore.local().importFiles(panel.urls).map(\.object)
         case "service.list": return try object(serviceStore().list())
         case "service.save": try serviceStore().save(string("source")); return true
         case "service.delete": try serviceStore().delete(string("id")); return true
         case "workflow.list": return try workflowStore().list()
-        case "workflow.save": try workflowStore().save(string("source")); return true
-        case "workflow.delete": try workflowStore().delete(string("name")); return true
+        case "workflow.save":
+            let raw=try string("source"),plan=try WorkflowPlan(raw)
+            guard !WorkflowScheduler.shared.isActive(name:plan.name) else {throw AgentError.message("Нельзя перезаписать выполняющийся сценарий. Сохраните под другим именем.")}
+            try workflowStore().save(raw);return true
+        case "workflow.delete":
+            let name=try string("name")
+            guard !WorkflowScheduler.shared.isActive(name:name) else {throw AgentError.message("Нельзя удалить выполняющийся сценарий.")}
+            try workflowStore().delete(name);return true
         case "workflow.validate": _ = try WorkflowPlan(string("source")); return true
-        case "workflow.status": return WorkflowEngine.shared.status()
+        case "workflow.status": return WorkflowScheduler.shared.runStatus(id:input["id"] as? String)
         case "browser.list": return try object(browser.snapshot())
         case "browser.launch": try browser.launch(); return try object(browser.snapshot())
         case "tab.open":

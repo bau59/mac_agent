@@ -7,7 +7,7 @@ final class AutonomyManager {
     static let shared=AutonomyManager()
     private let defaults=UserDefaults.standard
     private var activity:NSObjectProtocol?
-    private var lastTerminal=""
+    private var lastTerminals=Set<String>()
     private var notificationDetail=""
     private var repairDetail=""
     private var requesting=false
@@ -73,16 +73,18 @@ final class AutonomyManager {
         }
     }
     @MainActor func tick() {
-        let engine=WorkflowEngine.shared,run=engine.status(),tunnel=TunnelManager.shared.status()
-        let active=engine.isRunning
+        let scheduler=WorkflowScheduler.shared,tunnel=TunnelManager.shared.status()
+        let active=scheduler.isRunning
         let awake=(active && flag("keepAwake")) || (flag("keepTunnelAwake") && (tunnel["running"] as? Bool==true || tunnel["state"] as? String=="retrying"))
         if awake && activity==nil {activity=ProcessInfo.processInfo.beginActivity(options:[.idleSystemSleepDisabled,.userInitiated],reason:"MacAgent active automation")}
         if !awake,let activity {ProcessInfo.processInfo.endActivity(activity);self.activity=nil}
-        let state=run["state"] as? String ?? "",id=run["id"] as? String ?? ""
-        if !active,["completed","failed","cancelled"].contains(state),!id.isEmpty {
+        var seen=Set<String>()
+        for run in scheduler.terminalStatuses() {
+            let state=run["state"] as? String ?? "",id=run["id"] as? String ?? ""
+            guard ["completed","failed","cancelled"].contains(state),!id.isEmpty else {continue}
             let key=id+":"+state+":"+String(run["executed"] as? Int ?? 0)
-            if key != lastTerminal {
-                lastTerminal=key
+            seen.insert(key)
+            if !lastTerminals.contains(key) {
                 let outcome=WorkflowSemantics.outcome(run)
                 let messages=["completed":"Задача подтверждена сценарием.","unverified":"Блоки выполнены. Результат задачи не подтверждён.","failed":"Задача не выполнена или возникла ошибка. Проверьте журнал."]
                 notify("MacAgent",messages[outcome] ?? "Сценарий остановлен. Проверьте журнал.")
@@ -96,6 +98,7 @@ final class AutonomyManager {
                 }
             }
         }
+        lastTerminals=seen
         let failure=(tunnel["state"] as? String=="failed") ? (tunnel["detail"] as? String ?? "failed"):""
         if !failure.isEmpty && failure != lastFailure {notify("MacAgent","Туннель недоступен. Проверьте настройки.")}
         lastFailure=failure

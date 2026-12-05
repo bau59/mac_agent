@@ -176,12 +176,13 @@ final class LocalAPI {
                 result=try submitDraft(WorkflowPlan.text(args,"source"))
             case "workflows.list": result=grants.keys.sorted()
             case "workflow.status":
-                let current=WorkflowEngine.shared.status()
-                if let name=current["name"] as? String,let grant=grants[name],WorkflowEngine.shared.matchesSnapshot(raw:grant.source,profiles:grant.profiles) {
-                    result=current.filter{["id","name","state","executed","phase","step","taskOutcome"].contains($0.key)}
-                } else {
-                    result=["state":WorkflowEngine.shared.isRunning ? "busy" : "idle"]
-                }
+                let visible=WorkflowScheduler.shared.authorizedEngines(grants)
+                let wanted=args["id"] as? String
+                let selected=wanted.flatMap{id in visible.first(where:{$0.status()["id"] as? String==id})} ?? (wanted==nil ? visible.first:nil)
+                let keys=["id","name","state","executed","phase","step","taskOutcome"]
+                var current=selected?.status().filter{keys.contains($0.key)} ?? ["state":WorkflowScheduler.shared.isRunning ? "busy" : "idle"]
+                current["runs"]=visible.map{$0.status().filter{keys.contains($0.key)}}
+                result=current
             case "workflow.start":
                 let name=try WorkflowPlan.text(args,"name"), rawKey=try WorkflowPlan.text(args,"request_id")
                 guard let uuid=UUID(uuidString:rawKey),let job=grants[name] else {throw AgentError.message("Сценарий не разрешён или неверный request_id.")}
@@ -193,8 +194,7 @@ final class LocalAPI {
                 guard requests.count<1000 else {throw AgentError.message("Лимит запросов API. Перевключите API вручную.")}
                 // Reserve before execution. If start fails, reuse of this key is rejected as well.
                 requests[key]=["name":name,"state":"uncertain"]
-                try WorkflowScheduler.shared.startExternal(job)
-                let current=WorkflowEngine.shared.status()
+                let current=try WorkflowScheduler.shared.startExternal(job)
                 let reply:[String:Any]=["name":name,"id":current["id"] ?? "","state":current["state"] ?? "running"]
                 requests[key]=reply;result=reply
             case "history.list","history.get":

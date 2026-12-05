@@ -84,6 +84,13 @@ struct SchedulerState: Codable {
     var schedules:[ScheduledWorkflow]=[]
     var queue:[QueuedWorkflow]=[]
     var active:SchedulerClaim?
+    var parallel:[SchedulerClaim]? = nil
+    var parallelLimit:Int? = nil
+    var claims:[SchedulerClaim] {
+        get { (active.map{[$0]} ?? []) + (parallel ?? []) }
+        set { active=newValue.first;parallel=Array(newValue.dropFirst()) }
+    }
+    var capacity:Int { min(8,max(1,parallelLimit ?? 4)) }
     var last:SchedulerResult?
     var note=""
     // Optional for decoding existing 0.7.0 storage without a migration.
@@ -116,6 +123,29 @@ enum SchedulerPolicy {
     static let eventLimit=40
     static let maxDepth=8
     static func automatic(_ job:QueuedWorkflow) -> Bool { job.scheduleID != nil || job.event != nil }
+    static func exclusive(_ steps:[[String:Any]]) -> Bool {
+        for step in steps {
+            let type=step["type"] as? String ?? ""
+            if ["tab.bind","js.execute","wait.condition","data.get","data.exists","data.put","data.delete"].contains(type) {return true}
+            for key in ["then","else","steps","onError"] {
+                if let body=step[key] as? [[String:Any]],exclusive(body) {return true}
+            }
+        }
+        return false
+    }
+    static func exclusive(_ job:QueuedWorkflow) -> Bool {
+        guard let plan=try? WorkflowPlan(job.source) else{return true}
+        return exclusive(plan.steps)
+    }
+    static func conflict(_ job:QueuedWorkflow,in state:SchedulerState)->String? {
+        let claims=state.claims
+        if claims.contains(where:{$0.job.name==job.name}) {return "Этот сценарий уже выполняется."}
+        if claims.count>=state.capacity {return "Все слоты выполнения заняты. Поставьте сценарий в очередь."}
+        if !claims.isEmpty && (exclusive(job) || claims.contains(where:{exclusive($0.job)})) {
+            return "Сценарий с привязкой существующих вкладок, произвольным JS или общими данными требует отдельного запуска."
+        }
+        return nil
+    }
     static func validateEvents(_ rules:[WorkflowEventRule]) throws {
         guard rules.count<=eventLimit else {throw AgentError.message("Лимит: 40 событийных правил.")}
         var edges:[String:Set<String>]=[:]
@@ -157,11 +187,12 @@ enum SchedulerPolicy {
                 state.schedules[i].nextAt=try state.schedules[i].rule.next(after:now)
             }
         }
-        if let claim=state.active {
+        let interrupted=state.claims
+        if let claim=interrupted.last {
             state.last=SchedulerResult(jobID:claim.job.id,name:claim.job.name,runID:claim.runID,
               state:"interrupted",error:"Процесс завершился после резервирования запуска. Повтор не выполняется.",at:now)
-            state.active=nil;state.enabled=false
-            state.note="Прерванный запуск. Проверьте журнал и Safari, затем включите планировщик."
+            state.claims=[];state.enabled=false
+            state.note="Прерванных запусков: "+String(interrupted.count)+". Проверьте журнал и Safari, затем включите планировщик."
         }
     }
     static func advance(_ state:inout SchedulerState,now:Date) throws {
@@ -173,7 +204,7 @@ enum SchedulerPolicy {
             if now.timeIntervalSince(item.nextAt)>grace {
                 state.note="Пропущен запуск: "+item.name;continue
             }
-            if state.active?.job.scheduleID==item.id || state.queue.contains(where:{$0.scheduleID==item.id}) {
+            if state.claims.contains(where:{$0.job.scheduleID==item.id}) || state.queue.contains(where:{$0.scheduleID==item.id}) {
                 state.note="Пропуск пересечения: "+item.name;continue
             }
             guard state.queue.count<queueLimit else {state.note="Очередь заполнена: "+item.name;continue}
@@ -191,8 +222,53 @@ final class WorkflowScheduler {
     private var fault=""
     private var installing=false
     private let browser=SafariController()
+    private var engines:[UUID:WorkflowEngine]=[:]
+    private var recent:[WorkflowEngine]=[]
     var updateInProgress:Bool {installing}
-    var hasClaim:Bool {state?.active != nil}
+    var hasClaim:Bool { !(state?.claims ?? []).isEmpty }
+    var isRunning:Bool {engines.values.contains(where:{$0.isRunning})}
+    func isActive(name:String)->Bool {state?.claims.contains(where:{$0.job.name==name}) ?? false}
+    private func orderedEngines()->[WorkflowEngine] {
+        let active=(state?.claims ?? []).compactMap{engines[$0.job.id]}
+        return active + Array(recent.reversed())
+    }
+    func terminalStatuses()->[[String:Any]] {
+        orderedEngines().filter{!$0.isRunning}.map{$0.status()}
+    }
+    func authorizedEngines(_ grants:[String:QueuedWorkflow])->[WorkflowEngine] {
+        orderedEngines().filter{engine in
+            guard let name=engine.status()["name"] as? String,let grant=grants[name] else{return false}
+            return engine.matchesSnapshot(raw:grant.source,profiles:grant.profiles)
+        }
+    }
+    func runStatus(id:String?=nil)->[String:Any] {
+        let all=orderedEngines()
+        let selected=id.flatMap{wanted in all.first(where:{$0.status()["id"] as? String==wanted})} ?? all.first
+        var result=selected?.status() ?? WorkflowEngine.shared.status()
+        result["runs"]=all.map{engine in
+            engine.status().filter{["id","name","state","executed","phase","step","taskOutcome"].contains($0.key)}
+        }
+        result["activeCount"]=engines.values.filter{$0.isRunning}.count
+        result["parallelLimit"]=state?.capacity ?? 4
+        return result
+    }
+    @MainActor func stop(id:String) throws {
+        guard let engine=engines.values.first(where:{$0.isRunning && $0.status()["id"] as? String==id}) else {
+            throw AgentError.message("Активный запуск не найден.")
+        }
+        engine.stop()
+    }
+    @MainActor func stopAll() {for engine in engines.values {engine.stop()}}
+    func setParallelLimit(_ limit:Int) throws {
+        guard (1...8).contains(limit) else {throw AgentError.message("Параллельных запусков: 1–8.")}
+        var next=try mutable()
+        guard next.claims.isEmpty else {throw AgentError.message("Дождитесь окончания запусков.")}
+        next.parallelLimit=limit;try commit(next)
+    }
+    private func remember(_ engine:WorkflowEngine) {
+        recent.append(engine)
+        if recent.count>8 {recent.removeFirst(recent.count-8)}
+    }
     private func root() throws -> URL {
         try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
             .appendingPathComponent("MacAgent",isDirectory:true)
@@ -249,7 +325,10 @@ final class WorkflowScheduler {
             "events":(value.events ?? []).map{["id":$0.id.uuidString,"from":$0.from,"target":$0.target,"outcome":$0.outcome,"enabled":$0.enabled] as [String:Any]},
             "queue":value.queue.map{["id":$0.id.uuidString,"name":$0.name,"scheduled":$0.scheduleID != nil,"origin":$0.event != nil ? "event" : ($0.scheduleID != nil ? "schedule" : "manual"),"queuedAt":$0.queuedAt.timeIntervalSince1970] as [String:Any]}
         ]
-        if let claim=value.active {result["active"]=["id":claim.job.id.uuidString,"name":claim.job.name,"runID":claim.runID ?? ""]}
+        let active=value.claims.map{["id":$0.job.id.uuidString,"name":$0.job.name,"runID":$0.runID ?? ""]}
+        result["activeRuns"]=active
+        result["parallelLimit"]=value.capacity
+        if let first=active.first {result["active"]=first}
         if let last=value.last {result["last"]=["name":last.name,"state":last.state,"runID":last.runID ?? "","error":last.error,"at":last.at.timeIntervalSince1970] as [String:Any]}
         return result
     }
@@ -328,55 +407,67 @@ final class WorkflowScheduler {
         let plan=try WorkflowPlan(source)
         return QueuedWorkflow(id:UUID(),name:plan.name,source:source,profiles:try profiles(plan),scheduleID:nil,queuedAt:Date())
     }
-    @MainActor func startExternal(_ frozen:QueuedWorkflow) throws {
+    @MainActor func startExternal(_ frozen:QueuedWorkflow) throws -> [String:Any] {
         var next=try mutable()
-        guard next.active==nil,!WorkflowEngine.shared.isRunning else {throw AgentError.message("Другой сценарий уже выполняется.")}
         let job=QueuedWorkflow(id:UUID(),name:frozen.name,source:frozen.source,profiles:frozen.profiles,scheduleID:nil,queuedAt:Date())
-        try startJob(job,state:&next)
+        return try startJob(job,state:&next)
     }
-    @MainActor func resume(id:String) throws {
+    @MainActor func resume(id:String) throws -> [String:Any] {
         var next=try mutable()
-        guard next.active==nil,!WorkflowEngine.shared.isRunning else {throw AgentError.message("Другой сценарий уже выполняется.")}
+        guard next.claims.isEmpty,!isRunning else {throw AgentError.message("Восстановление требует завершения остальных запусков.")}
         let history=RunHistoryStore(directory:try root().appendingPathComponent("runs"))
         try WorkflowEngine.shared.prepareHistory(history)
         let record=try history.get(id),point=try WorkflowRecovery(record)
         let job=QueuedWorkflow(id:UUID(),name:point.plan.name,source:point.plan.raw,profiles:point.profiles,scheduleID:nil,queuedAt:Date())
-        // Resume is explicit and leaves the automatic scheduler paused.
         next.enabled=false;next.queue.removeAll{SchedulerPolicy.automatic($0)}
         next.note="Ручное восстановление. Планировщик на паузе."
-        next.active=SchedulerClaim(job:job,runID:id);try commit(next)
-        do {try WorkflowEngine.shared.resume(record,browser:browser,history:history)}
-        catch {
-            next.active=nil;next.note="Восстановление не запущено: "+error.localizedDescription
+        next.claims=[SchedulerClaim(job:job,runID:id)];try commit(next)
+        let engine=WorkflowEngine()
+        do {
+            try engine.resume(record,browser:browser,history:history,historyPrepared:true)
+            engines[job.id]=engine
+            recent.removeAll{$0.status()["id"] as? String==id}
+        } catch {
+            next.claims=[];next.note="Восстановление не запущено: "+error.localizedDescription
             try commit(next);throw error
         }
+        return runStatus(id:id)
     }
-    @MainActor func startNow(source:String) throws {
+    @MainActor func startNow(source:String) throws -> [String:Any] {
         var next=try mutable()
-        guard next.active==nil,!WorkflowEngine.shared.isRunning else {throw AgentError.message("Другой сценарий уже выполняется.")}
         let plan=try WorkflowPlan(source)
         let job=QueuedWorkflow(id:UUID(),name:plan.name,source:source,profiles:try profiles(plan),scheduleID:nil,queuedAt:Date())
-        try startJob(job,state:&next)
+        return try startJob(job,state:&next)
     }
-    @MainActor private func startJob(_ job:QueuedWorkflow,state next:inout SchedulerState) throws {
-        let engine=WorkflowEngine.shared
-        next.active=SchedulerClaim(job:job,runID:nil);try commit(next)
+    @MainActor private func startJob(_ job:QueuedWorkflow,state next:inout SchedulerState) throws -> [String:Any] {
+        if let reason=SchedulerPolicy.conflict(job,in:next) {throw AgentError.message(reason)}
+        let engine=WorkflowEngine()
+        next.claims.append(SchedulerClaim(job:job,runID:nil));try commit(next)
         do {
             let plan=try WorkflowPlan(job.source)
             let history=RunHistoryStore(directory:try root().appendingPathComponent("runs"))
-            try engine.start(plan,browser:browser,services:job.profiles,history:history,event:job.event?.variables)
+            // Only the coordinator recovers history once per process.
+            try WorkflowEngine.shared.prepareHistory(history)
+            try engine.start(plan,browser:browser,services:job.profiles,history:history,event:job.event?.variables,historyPrepared:true)
+            engines[job.id]=engine
         } catch {
             next.last=SchedulerResult(jobID:job.id,name:job.name,runID:nil,state:"failed",error:error.localizedDescription,at:Date())
-            next.active=nil;next.enabled=false;next.queue.removeAll{SchedulerPolicy.automatic($0)}
+            next.claims.removeAll{$0.job.id==job.id};next.enabled=false;next.queue.removeAll{SchedulerPolicy.automatic($0)}
             next.note="Ошибка запуска. Планировщик приостановлен."
             try commit(next);throw error
         }
-        next.active?.runID=engine.status()["id"] as? String
+        let id=engine.status()["id"] as? String ?? ""
+        next.claims=next.claims.map{claim in
+            var value=claim
+            if value.job.id==job.id {value.runID=id}
+            return value
+        }
         do {try commit(next)}
         catch {engine.stop();throw error}
+        return runStatus(id:id)
     }
     func beginUpdate() -> Bool {
-        guard !installing,!WorkflowEngine.shared.isRunning,!hasClaim else {return false}
+        guard !installing,!isRunning,!hasClaim else {return false}
         installing=true;return true
     }
     func endUpdate(){installing=false}
@@ -384,14 +475,14 @@ final class WorkflowScheduler {
         guard fault.isEmpty,!installing else {return}
         do {
             var next=try loaded()
-            let engine=WorkflowEngine.shared
-            if let claim=next.active,!engine.isRunning {
+            for claim in next.claims {
+                guard let engine=engines[claim.job.id],!engine.isRunning else {continue}
                 let current=engine.status()
                 let matches=claim.runID != nil && current["id"] as? String==claim.runID
                 let stateName=matches ? WorkflowSemantics.outcome(current) : "interrupted"
                 let error=matches ? (current["error"] as? String ?? "") : "Не удалось связать результат с запуском."
                 next.last=SchedulerResult(jobID:claim.job.id,name:claim.job.name,runID:claim.runID,state:stateName,error:error,at:Date())
-                next.active=nil
+                next.claims.removeAll{$0.job.id==claim.job.id}
                 // A failed/cancelled run may queue an explicitly approved recovery rule,
                 // but stops the scheduler. User must review and resume; no silent retry.
                 if !["completed","unverified"].contains(stateName) {
@@ -404,16 +495,18 @@ final class WorkflowScheduler {
                 }
                 if stateName=="unverified" {next.note="Технически завершён, результат задачи не подтверждён. Событие успеха не создаётся."}
                 try commit(next)
+                engines.removeValue(forKey:claim.job.id);remember(engine)
             }
             guard next.enabled else {return}
             let oldDates=next.schedules.map(\.nextAt), oldCount=next.queue.count
             try SchedulerPolicy.advance(&next,now:Date())
             if oldDates != next.schedules.map(\.nextAt) || oldCount != next.queue.count {try commit(next)}
-            guard !engine.isRunning,next.active==nil,!next.queue.isEmpty else {return}
-            let job=next.queue.removeFirst()
-            // Claim and queue removal are committed together before browser actions.
-            do {try startJob(job,state:&next)}
-            catch {if fault.isEmpty && next.enabled {fault=error.localizedDescription}}
+            while next.enabled && next.claims.count<next.capacity,
+                  let index=next.queue.firstIndex(where:{SchedulerPolicy.conflict($0,in:next)==nil}) {
+                let job=next.queue.remove(at:index)
+                do {_ = try startJob(job,state:&next)}
+                catch {if fault.isEmpty && next.enabled {fault=error.localizedDescription};break}
+            }
         } catch {fault=error.localizedDescription}
     }
 }

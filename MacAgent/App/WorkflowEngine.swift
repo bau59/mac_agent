@@ -527,12 +527,12 @@ final class WorkflowEngine {
     func status() -> [String:Any] {
         ["id":runID,"name":name,"state":state,"executed":executed,"log":log,"variables":vars,"error":errorText,"phase":phase,"step":stepPath,"stepType":stepType,"storageError":storageError,"diagnostic":diagnostic,"taskOutcome":taskOutcome,"callStack":callFrames.map{ $0["workflow"] as? String ?? "" }]
     }
-    @MainActor func start(_ plan: WorkflowPlan, browser: WorkflowBrowser, services profiles:[AIService] = [], history store:RunHistoryStore? = nil, event:[String:Any]? = nil, dataStore:DataStore? = nil) throws {
+    @MainActor func start(_ plan: WorkflowPlan, browser: WorkflowBrowser, services profiles:[AIService] = [], history store:RunHistoryStore? = nil, event:[String:Any]? = nil, dataStore:DataStore? = nil, historyPrepared:Bool=false) throws {
         guard !isRunning else { throw AgentError.message("Сценарий уже выполняется.") }
         var resolved:[String:AIService] = [:]
         for profile in profiles { try profile.validate(); resolved[profile.id]=profile }
         try Self.validateServices(plan.steps,profiles:resolved)
-        if let store { try prepareHistory(store) }
+        if let store,!historyPrepared { try prepareHistory(store) }
         self.dataStore=dataStore
         callFrames=[]
         history=store; planRaw=plan.raw; phase="starting"; stepPath=""; stepType=""; responses=[]; responseBytes=0; storageError="";diagnostic=[:];taskOutcome="unverified"
@@ -546,7 +546,7 @@ final class WorkflowEngine {
         }
         run(plan,browser:browser,resume:nil)
     }
-    @MainActor func resume(_ record:[String:Any],browser:WorkflowBrowser,history store:RunHistoryStore,dataStore:DataStore?=nil) throws {
+    @MainActor func resume(_ record:[String:Any],browser:WorkflowBrowser,history store:RunHistoryStore,dataStore:DataStore?=nil,historyPrepared:Bool=false) throws {
         guard !isRunning else {throw AgentError.message("Сценарий уже выполняется.")}
         let point=try WorkflowRecovery(record)
         guard let id=record["id"] as? String,UUID(uuidString:id) != nil,
@@ -559,7 +559,7 @@ final class WorkflowEngine {
         var resolved:[String:AIService]=[:]
         for profile in point.profiles {try profile.validate();resolved[profile.id]=profile}
         try Self.validateServices(point.plan.steps,profiles:resolved)
-        try prepareHistory(store)
+        if !historyPrepared {try prepareHistory(store)}
         history=store;self.dataStore=dataStore;planRaw=point.plan.raw;services=resolved
         vars=point.variables;callFrames=point.frames;tabs=[:];aiWindows=[:]
         runID=id;name=point.plan.name;executed=count;log=savedLog;responses=savedResponses

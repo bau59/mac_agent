@@ -88,7 +88,7 @@ struct AgentMenu: View {
                 let alert=NSAlert();alert.messageText=error.localizedDescription;alert.runModal()
             }
         }
-        Button("Остановить сценарий") {Task { @MainActor in WorkflowEngine.shared.stop() }}
+        Button("Остановить все сценарии") {Task { @MainActor in WorkflowScheduler.shared.stopAll() }}
         Button("Отключить туннель") {TunnelManager.shared.stop()}
         Divider()
         Button("Выйти") {NSApplication.shared.terminate(nil)}
