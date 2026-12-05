@@ -246,7 +246,7 @@ final class WorkflowScheduler {
         let selected=id.flatMap{wanted in all.first(where:{$0.status()["id"] as? String==wanted})} ?? all.first
         var result=selected?.status() ?? WorkflowEngine.shared.status()
         result["runs"]=all.map{engine in
-            engine.status().filter{["id","name","state","executed","phase","step","taskOutcome"].contains($0.key)}
+            engine.status().filter{["id","name","state","executed","phase","step","taskOutcome","workspace"].contains($0.key)}
         }
         result["activeCount"]=engines.values.filter{$0.isRunning}.count
         result["parallelLimit"]=state?.capacity ?? 4

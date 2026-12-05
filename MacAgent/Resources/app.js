@@ -286,7 +286,7 @@ function renderWorkflow(run) {
   selectedRunActive=['running','cancelling'].includes(run.state);
   workflowActive=(run.activeCount??0)>0;
   renderRunChoices(run);
-  byId('workflowStatus').textContent = run.state+taskLabel(run)+' · блоков: '+run.executed+(run.callStack?.length?' · '+run.callStack.join(' → '):'')+(run.step?' · '+run.step+' '+run.phase:'')+(run.error?' · '+run.error:'')+(run.storageError?' · Ошибка журнала: '+run.storageError:'');
+  byId('workflowStatus').textContent = run.state+taskLabel(run)+(run.workspace?.windowID?' · окно Safari #'+run.workspace.windowID:'')+' · блоков: '+run.executed+(run.callStack?.length?' · '+run.callStack.join(' → '):'')+(run.step?' · '+run.step+' '+run.phase:'')+(run.error?' · '+run.error:'')+(run.storageError?' · Ошибка журнала: '+run.storageError:'');
   byId('workflowLog').textContent=run.log.join('\n')||'Нет событий';
   byId('workflowVars').textContent=JSON.stringify(run.variables,null,2);
   renderSimpleEvents(run);
@@ -310,12 +310,12 @@ function renderRunChoices(run){
   }
   byId('activeRunCount').textContent='Активно: '+(run.activeCount??0)+' / '+(run.parallelLimit??4);
   const active=runSummaries.filter(r=>['running','cancelling'].includes(r.state)),root=byId('activeRunList');
-  const signature=JSON.stringify(active.map(r=>[r.id,r.name,r.state,r.executed,r.step,r.phase]));
+  const signature=JSON.stringify(active.map(r=>[r.id,r.name,r.state,r.executed,r.step,r.phase,r.workspace?.windowID]));
   if(root.dataset.signature!==signature){
     root.replaceChildren();root.dataset.signature=signature;
     for(const r of active){
       const row=el('div',undefined,'session-row'),info=el('div',undefined,'tab-info');
-      info.append(el('strong',r.name),el('small',(r.state==='cancelling'?'Остановка':'Выполняется')+' · блоков: '+r.executed+(r.step?' · '+r.step:'')));
+      info.append(el('strong',r.name),el('small',(r.state==='cancelling'?'Остановка':'Выполняется')+' · блоков: '+r.executed+(r.step?' · '+r.step:'')+(r.workspace?.windowID?' · окно Safari #'+r.workspace.windowID:'')));
       const actions=el('div',undefined,'row-actions');
       actions.append(button('Журнал',()=>{selectedRunID=r.id;pollWorkflow();}),button('Остановить',async()=>{if(!confirm('Остановить «'+r.name+'»? Остальные задачи продолжат работу.'))return;try{renderWorkflow(await rpc('workflow.stop',{id:r.id}));}catch(e){status(String(e?.message||e),true);}}));
       row.append(info,actions);root.append(row);

@@ -40,7 +40,7 @@ final class SafariController: WorkspaceSafari {
     func javascript(windowID: Int, index: Int, expectedURL: String, source: String) throws -> Any {
         try evaluate(windowID:windowID,index:index,expectedURL:expectedURL,source:source)
     }
-    private func evaluate(windowID:Int,index:Int,expectedURL:String,source:String,expectedCount:Int=0) throws -> Any {
+    private func evaluate(windowID:Int,index:Int,expectedURL:String,source:String,expectedCount:Int=0,selectTab:Bool=false) throws -> Any {
         guard running, windowID > 0, index > 0, BrowserURL.allowed(expectedURL) else { throw AgentError.message("Выберите открытую HTTP(S)-вкладку.") }
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, source.utf8.count <= 128_000 else { throw AgentError.message("Введите JavaScript до 128 КБ.") }
         // The user supplies a function body, not AppleScript. The returned envelope
@@ -54,7 +54,7 @@ final class SafariController: WorkspaceSafari {
           return JSON.stringify({ok:true,value:value===undefined?null:value});
         } catch(e) { return JSON.stringify({ok:false,error:String(e)}); } })()
         """
-        let reply = try run("javascript", windowID: windowID, index: index, expectedURL: expectedURL, payload: js,expectedCount:expectedCount)
+        let reply = try run(selectTab ? "workspaceJavaScript":"javascript", windowID: windowID, index: index, expectedURL: expectedURL, payload: js,expectedCount:expectedCount)
         guard let raw = reply.stringValue, raw.utf8.count <= 2_000_000,
               let data = raw.data(using: .utf8),
               let envelope = try JSONSerialization.jsonObject(with: data) as? [String:Any],
@@ -84,6 +84,7 @@ final class SafariController: WorkspaceSafari {
         let address=String(decoding:try JSONEncoder().encode(url),as:UTF8.self)
         return """
         if(location.href!==\(address)) return false;
+        if(\(claim ? "true":"false") && document.readyState!=='complete') return false;
         const key='macagent:workspace:v1', expected='\(token)';
         const current=sessionStorage.getItem(key);
         if(\(claim ? "true":"false") && current===null) sessionStorage.setItem(key,expected);
@@ -98,7 +99,7 @@ final class SafariController: WorkspaceSafari {
         // The check and the supplied script execute in the same JS context.
         let check=try workspaceGuard(url:url,token:token,claim:false)
         let guarded="if(!(()=>{"+check+"\nreturn true;})()) throw Error('Вкладка сценария изменилась.');\n"+source
-        return try evaluate(windowID:windowID,index:index,expectedURL:url,source:guarded,expectedCount:expectedCount)
+        return try evaluate(windowID:windowID,index:index,expectedURL:url,source:guarded,expectedCount:expectedCount,selectTab:true)
     }
     func workspaceAction(_ action:String,windowID:Int,index:Int,expectedCount:Int,url:String,token:String,payload:String) throws {
         guard ["close","navigate","select"].contains(action),action != "navigate" || BrowserURL.allowed(payload) else{throw AgentError.message("Неверное действие рабочей вкладки.")}

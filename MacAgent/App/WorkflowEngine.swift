@@ -120,7 +120,10 @@ final class RunWorkspaceBrowser: WorkflowBrowser {
         // A newly appended tab must be the only unclaimed tab. Verify all
         // earlier tokens so a manual swap, even at equal URLs, cannot claim it.
         try verifyExisting(w,except:windowID)
-        guard try backend.workspaceIdentity(windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:tab.url,token:slot.token,claim:true) else{return false}
+        // A read/claim during initial navigation can race the document load.
+        // Retry only this harmless identity claim, never a send or close.
+        let claimed=(try? backend.workspaceIdentity(windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:tab.url,token:slot.token,claim:true)) ?? false
+        guard claimed else{return false}
         slot.claimed=true;slots[windowID]=slot
         return true
     }
@@ -1187,7 +1190,7 @@ final class WorkflowEngine {
             case "browser.launch": try browser.launch()
             case "tab.open":
                 let alias = try WorkflowPlan.name(s,"tab")
-                guard tabs[alias] == nil else { throw AgentError.message("Имя вкладки уже занято: \(alias)") }
+                guard tabs[alias] == nil,aiWindows[alias]==nil else { throw AgentError.message("Имя вкладки уже занято: \(alias)") }
                 let url = try WorkflowPlan.text(s,"url")
                 let id = try browser.workflowOpen(url:url)
                 guard id > 0 else { throw AgentError.message("Нет ID нового окна.") }
@@ -1195,6 +1198,7 @@ final class WorkflowEngine {
                 try await prepareOpenedTab(id,browser:browser)
             case "tab.bind":
                 let alias = try WorkflowPlan.name(s,"tab"), url = try WorkflowPlan.text(s,"url")
+                guard tabs[alias]==nil,aiWindows[alias]==nil else{throw AgentError.message("Имя вкладки уже занято: "+alias)}
                 let snapshot = try browser.snapshot()
                 let matches = snapshot.windows.flatMap { w in w.tabs.filter { $0.url == url }.map { WorkflowTarget(windowID:w.id,index:$0.index,url:url) } }
                 guard matches.count == 1, let match = matches.first else { throw AgentError.message("Для tab.bind требуется ровно одна вкладка с указанным URL.") }

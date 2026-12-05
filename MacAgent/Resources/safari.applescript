@@ -35,6 +35,7 @@ on dispatchCommand(operation, windowID, tabNumber, expectedURL, payload, expecte
                 set targetWindow to window id windowID
                 if (count of tabs of targetWindow) is not expectedCount then error "Workflow window changed."
                 set newTab to make new tab at end of tabs of targetWindow with properties {URL:payload}
+                set current tab of targetWindow to newTab
                 return index of newTab
             else if operation is "workspaceCloseAnchor" then
                 set targetWindow to window id windowID
@@ -91,6 +92,9 @@ on dispatchCommand(operation, windowID, tabNumber, expectedURL, payload, expecte
                 else if operation is "navigate" then
                     set URL of targetTab to payload
                     return true
+                else if operation is "workspaceJavaScript" then
+                    set current tab of targetWindow to targetTab
+                    return do JavaScript payload in targetTab
                 else if operation is "javascript" then
                     return do JavaScript payload in targetTab
                 else
