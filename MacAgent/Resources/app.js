@@ -34,6 +34,7 @@ function controls() {
   if(workflowActive){
     for(const node of document.querySelectorAll('#browser button,#sessions button,#services button,#studio button,#data button,#projects button,#prompts button,#historyResume,#parallelSave'))node.disabled=true;
   }
+  for(const id of ['apiEditApply','apiEditRevoke'])byId(id).disabled=busy||byId(id).dataset.available!=='true';
   byId('workflowStop').disabled = !selectedRunActive;
   byId('simpleStop').disabled = !selectedRunActive;
   for(const node of document.querySelectorAll('[data-active-name]')){
@@ -269,9 +270,10 @@ byId('workflowValidate').addEventListener('click',()=>work(async()=>{
 byId('workflowSave').addEventListener('click',()=>work(async()=>{
   const source=byId('workflowSource').value, name=JSON.parse(source).name;
   const current=await rpc('workflow.list');
+  if(byId('workflowSelect').value===name && current[name]!==workflowLoadedSource)throw new Error('Сценарий изменён после открытия. Загрузите актуальную версию.');
   if (Object.hasOwn(current,name) && !confirm('Перезаписать сценарий '+name+'?')) return;
   if(workflowEditor.hasDraft())throw new Error('Примените параметры блока.');
-  await rpc('workflow.save',{source}); workflowLoadedSource=source; await refreshWorkflowList(); byId('workflowSelect').value=name;
+  await rpc('workflow.save',{source,expectedSource:Object.hasOwn(current,name)?current[name]:null}); workflowLoadedSource=source; await refreshWorkflowList(); byId('workflowSelect').value=name;
 },'Сценарий сохранён'));
 byId('workflowDelete').addEventListener('click',()=>work(async()=>{
   const name=byId('workflowSelect').value;
@@ -562,11 +564,33 @@ async function refreshAPI(reload=false){
   }
   for(const input of root.querySelectorAll('input'))input.disabled=s.enabled;
   byId('apiReports').disabled=s.enabled;
+  renderEditChoices(s,reload);
   setTone('apiState',s.enabled?'success':'neutral');
   setTone('apiDraftState',s.draftsEnabled?'success':'neutral');
   byId('apiDraftState').textContent=(s.draftsEnabled?'Приём разрешён':'Приём выключен')+' · входящих черновиков: '+(s.draftCount??0);
   byId('apiState').textContent=s.enabled?'Включён · сценарии: '+(s.workflows.join(', ')||'нет')+' · отчёты: '+(s.reports?'да':'нет'):'Выключен';
 }
+function renderEditChoices(s,reload){
+  const root=byId('apiEditChoices'),names=s.enabled?s.workflows:[],allowed=s.editableWorkflows??[];
+  const signature=JSON.stringify([names,allowed]);
+  if(reload||root.dataset.signature!==signature){
+    root.replaceChildren();root.dataset.signature=signature;
+    for(const name of names){const label=el('label'),input=el('input');input.type='checkbox';input.value=name;input.checked=allowed.includes(name);label.append(input,document.createTextNode(' '+name));root.append(label);}
+    if(!names.length)root.append(el('p','Сначала подключите API или туннель с разрешёнными сценариями.','muted'));
+  }
+  setTone('apiEditState',allowed.length?'warning':'neutral');
+  byId('apiEditState').textContent=allowed.length?'Разрешено редактировать: '+allowed.join(', '):'Редактирование запрещено';
+  byId('apiEditApply').dataset.available=String(names.length>0);
+  byId('apiEditRevoke').dataset.available=String(allowed.length>0);
+  byId('apiEditApply').disabled=!names.length||busy;
+  byId('apiEditRevoke').disabled=!allowed.length||busy;
+}
+byId('apiEditApply').addEventListener('click',()=>work(async()=>{
+  const names=[...byId('apiEditChoices').querySelectorAll('input:checked')].map(n=>n.value);
+  const s=await rpc('api.edits.set',{names});renderEditChoices(s,true);await refreshAPI();await refreshTunnel();
+  const t=await rpc('tunnel.status');byId('tunnelAuto').checked=Boolean(t.autoConnect);
+},'Разрешения редактирования проверены'));
+byId('apiEditRevoke').addEventListener('click',()=>work(async()=>{await rpc('api.edits.set',{names:[]});await refreshAPI(true);},'Редактирование запрещено'));
 byId('apiRefresh').addEventListener('click',()=>refreshAPI(true).catch(e=>status(String(e?.message||e),true)));
 byId('apiDraftEnable').addEventListener('click',()=>work(async()=>{
   await rpc('api.drafts.enable',{enabled:true});await refreshAPI();
@@ -1135,7 +1159,7 @@ async function saveSimple(run){
     if(simpleOriginal===null&&Object.hasOwn(current,plan.name))throw new Error('Такое название уже существует.');
     if(simpleOriginal!==null&&existing!==simpleOriginal)throw new Error('Сценарий был изменён. Откройте его заново.');
     await rpc('workflow.validate',{source});
-    await rpc('workflow.save',{source});
+    await rpc('workflow.save',{source,expectedSource:existing??null});
     simpleOriginal=source;simpleSavedDraft=JSON.stringify(simpleDraft());byId('autoEditor').hidden=true;
     await refreshSimple();
     if(run&&confirm('Запустить автоматизацию в Safari? Сообщения будут отправляться от вашего имени.'+(c.kind==='relay'?' Ответы будут передаваться между обоими выбранными сервисами.':c.kind==='collect'?' Содержимое разрешённых сайтов будет передано выбранному AI.':''))){

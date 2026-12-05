@@ -1,6 +1,7 @@
 import Foundation
 import CoreFoundation
 import CryptoKit
+import Darwin
 
 struct WorkflowTarget {
     let windowID: Int
@@ -1313,8 +1314,8 @@ struct WorkflowStore {
         defer{try? fm.removeItem(at:temporary)}
         try data.write(to:temporary,options:.atomic)
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:temporary.path)
-        if fm.fileExists(atPath:file.path) {
-            _=try fm.replaceItemAt(file,withItemAt:temporary,backupItemName:nil,options:.usingNewMetadataOnly)
-        } else {try fm.moveItem(at:temporary,to:file)}
+        guard Darwin.rename(temporary.path,file.path)==0 else {
+            throw AgentError.message("Не удалось атомарно записать сценарии (errno: "+String(errno)+").")
+        }
     }
 }

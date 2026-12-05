@@ -471,3 +471,6 @@ details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 }
 
 #activeRunList .session-row{border:1px solid var(--line);border-radius:var(--radius-md);padding:12px 14px;margin:8px 0;background:var(--surface-soft)}
+
+.permission-choices{display:grid;gap:7px;margin:12px 0;max-height:260px;overflow:auto}
+.permission-choices label{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-soft);overflow-wrap:anywhere}

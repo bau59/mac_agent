@@ -52,6 +52,8 @@ jobs:
           ./build/safari-literal-smoke
           swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/WorkflowSmoke.swift -o build/workflow-smoke
           ./build/workflow-smoke /tmp/macagent-editor-workflow.json
+          swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/WorkflowRevisionSmoke.swift -o build/workflow-revision-smoke
+          ./build/workflow-revision-smoke
           swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift MacAgent/App/Scheduler.swift Tests/ParallelSchedulerSmoke.swift -o build/parallel-scheduler-smoke
           ./build/parallel-scheduler-smoke
           swiftc -parse-as-library MacAgent/App/SessionStore.swift MacAgent/App/WorkflowEngine.swift MacAgent/App/PromptLibrary.swift MacAgent/App/DataStore.swift MacAgent/App/AIService.swift MacAgent/App/RunHistory.swift Tests/AIServiceSmoke.swift -o build/ai-service-smoke

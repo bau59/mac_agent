@@ -256,15 +256,19 @@ final class LocalAPI {
                 let name=try WorkflowPlan.text(args,"name"), rawKey=try WorkflowPlan.text(args,"request_id")
                 guard let uuid=UUID(uuidString:rawKey),let job=grants[name] else {throw AgentError.message("Сценарий не разрешён или неверный request_id.")}
                 let key=uuid.uuidString
+                let revision=WorkflowStore.revision(job.source)
+                let expected=args["expected_revision"] as? String
+                if args.keys.contains("expected_revision"),expected==nil {throw AgentError.message("Неверная ожидаемая ревизия запуска.")}
                 if let prior=requests[key] {
-                    guard prior["name"] as? String==name else {throw AgentError.message("request_id уже использован для другого сценария.")}
+                    guard prior["name"] as? String==name,expected==nil || prior["revision"] as? String==expected else {throw AgentError.message("request_id уже использован для другого сценария или ревизии.")}
                     return ["ok":true,"result":prior]
                 }
+                guard expected==nil || expected==revision else {throw AgentError.message("revision_conflict: разрешённая версия запуска изменилась.")}
                 guard requests.count<1000 else {throw AgentError.message("Лимит запросов API. Перевключите API вручную.")}
                 // Reserve before execution. If start fails, reuse of this key is rejected as well.
-                requests[key]=["name":name,"state":"uncertain"]
+                requests[key]=["name":name,"state":"uncertain","revision":revision]
                 let current=try WorkflowScheduler.shared.startExternal(job)
-                let reply:[String:Any]=["name":name,"id":current["id"] ?? "","state":current["state"] ?? "running"]
+                let reply:[String:Any]=["name":name,"id":current["id"] ?? "","state":current["state"] ?? "running","revision":revision]
                 requests[key]=reply;result=reply
             case "history.list","history.get":
                 guard reports else {throw AgentError.message("Чтение журнала не разрешено.")}
