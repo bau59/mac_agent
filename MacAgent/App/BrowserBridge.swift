@@ -21,7 +21,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         if scheduler.updateInProgress && !["workflow.status","history.list","history.get","scheduler.status"].contains(action) {
             replyHandler(nil,"Устанавливается обновление.");return
         }
-        if WorkflowScheduler.shared.hasClaim && !["workflow.status","workflow.stop","workflow.start","workflow.list","workflow.save","workflow.delete","workflow.validate","workflow.authoring.copy","attachment.pick","api.drafts.list","api.drafts.get","api.drafts.delete","service.list","prompt.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","scheduler.add","scheduler.enqueue","event.add","event.toggle","event.delete","api.status","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
+        if WorkflowScheduler.shared.hasClaim && !["workflow.status","workflow.stop","workflow.start","workflow.list","workflow.save","workflow.delete","workflow.validate","workflow.authoring.copy","attachment.pick","api.drafts.list","api.drafts.get","api.drafts.delete","service.list","prompt.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","scheduler.add","scheduler.enqueue","event.add","event.toggle","event.delete","api.status","api.edits.set","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
             replyHandler(nil, "Сценарий выполняется. Дождитесь завершения или остановите его."); return
         }
         if ["workflow.start","workflow.stop","history.resume"].contains(action) {
@@ -253,6 +253,23 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "tunnel.stop": TunnelManager.shared.stop();return TunnelManager.shared.status()
         case "tunnel.forget": try TunnelManager.shared.forget();return true
         case "api.status": return LocalAPI.shared.status()
+        case "api.edits.set":
+            guard let names=input["names"] as? [String] else{throw AgentError.message("Неверный список сценариев.")}
+            let api=LocalAPI.shared,session=api.permissionSession
+            if !names.isEmpty {
+                guard Set(names).count==names.count,Set(names).isSubset(of:Set(api.approvedJobs().map(\.name))) else{
+                    throw AgentError.message("Сначала разрешите запуск выбранных сценариев.")
+                }
+                let alert=NSAlert()
+                alert.messageText="Разрешить MCP напрямую изменять сценарии?"
+                alert.informativeText="Выбранные сценарии: "+names.joined(separator:", ")+"\nКлиент сможет читать JSON, менять шаги (включая код и действия в Safari), восстанавливать резервные копии и запускать исправленные версии от вашего имени. Разрешение только на текущий сеанс API. Сохранённое автоподключение при следующем запуске приложения будет выключено."
+                alert.addButton(withTitle:"Разрешить");alert.addButton(withTitle:"Отмена")
+                guard alert.runModal() == .alertFirstButtonReturn else{return api.status()}
+                guard !WorkflowScheduler.shared.updateInProgress,session==api.permissionSession else{throw AgentError.message("Подключение изменилось.")}
+                try api.allowEdits(names,session:session)
+                TunnelManager.shared.clearPersistentConsentForEdits()
+            } else {try api.allowEdits([],session:session)}
+            return api.status()
         case "api.drafts.enable":
             guard let enabled=input["enabled"] as? Bool else {throw AgentError.message("Неверное разрешение.")}
             if enabled {
@@ -331,7 +348,12 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "workflow.save":
             let raw=try string("source"),plan=try WorkflowPlan(raw)
             guard !WorkflowScheduler.shared.isActive(name:plan.name) else {throw AgentError.message("Нельзя перезаписать выполняющийся сценарий. Сохраните под другим именем.")}
-            try workflowStore().save(raw);return true
+            let store=try workflowStore()
+            if input.keys.contains("expectedSource") {
+                guard input["expectedSource"] is NSNull || input["expectedSource"] is String else {throw AgentError.message("Неверная ожидаемая версия.")}
+                try store.saveChecked(raw,expectedSource:input["expectedSource"] as? String)
+            } else {try store.save(raw)}
+            return true
         case "workflow.delete":
             let name=try string("name")
             guard !WorkflowScheduler.shared.isActive(name:name) else {throw AgentError.message("Нельзя удалить выполняющийся сценарий.")}

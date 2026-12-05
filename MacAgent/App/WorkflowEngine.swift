@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 
 struct WorkflowTarget {
     let windowID: Int
@@ -646,7 +647,7 @@ final class WorkflowEngine {
             w.id == target.windowID && w.tabs.contains { $0.index == target.index && $0.url == target.url }
         }
     }
-    private static func validateServices(_ steps:[[String:Any]],profiles:[String:AIService]) throws {
+    static func validateServices(_ steps:[[String:Any]],profiles:[String:AIService]) throws {
         for step in steps {
             if step["type"] as? String == "ai.newChat" {
                 let id = try WorkflowPlan.name(step,"service")
@@ -1221,6 +1222,16 @@ final class WorkflowEngine {
     }
 }
 
+struct WorkflowRevisionBackup: Codable {
+    let id:UUID
+    let name:String
+    let revision:String
+    let source:String
+    let createdAt:Date
+    var metadata:[String:Any] {
+        ["id":id.uuidString,"name":name,"revision":revision,"created_at":createdAt.timeIntervalSince1970]
+    }
+}
 struct WorkflowStore {
     let directory: URL
     private var file: URL { directory.appendingPathComponent("workflows.json") }
@@ -1232,6 +1243,64 @@ struct WorkflowStore {
         let plan = try WorkflowPlan(raw)
         var values = try list(); values[plan.name] = raw; try write(values)
     }
+    static func revision(_ raw:String)->String {
+        SHA256.hash(data:Data(raw.utf8)).map{String(format:"%02x",Int($0))}.joined()
+    }
+    private var backups:URL {directory.appendingPathComponent("backups",isDirectory:true)}
+    private func backupURLs() throws -> [URL] {
+        guard FileManager.default.fileExists(atPath:backups.path) else{return []}
+        return try FileManager.default.contentsOfDirectory(at:backups,includingPropertiesForKeys:nil).filter{
+            $0.pathExtension=="json" && UUID(uuidString:$0.deletingPathExtension().lastPathComponent) != nil
+        }
+    }
+    func backup(_ id:UUID) throws -> WorkflowRevisionBackup {
+        let url=backups.appendingPathComponent(id.uuidString+".json")
+        let attrs=try FileManager.default.attributesOfItem(atPath:url.path)
+        guard let size=attrs[.size] as? NSNumber,size.intValue<=1_600_000 else {throw AgentError.message("Повреждённая резервная копия.")}
+        let value=try JSONDecoder().decode(WorkflowRevisionBackup.self,from:Data(contentsOf:url))
+        guard value.id==id,Self.revision(value.source)==value.revision,try WorkflowPlan(value.source).name==value.name else {
+            throw AgentError.message("Повреждённая резервная копия.")
+        }
+        return value
+    }
+    func backupList(name:String) throws -> [WorkflowRevisionBackup] {
+        try backupURLs().compactMap{url in
+            guard let id=UUID(uuidString:url.deletingPathExtension().lastPathComponent),let value=try? backup(id),value.name==name else{return nil}
+            return value
+        }.sorted{$0.createdAt>$1.createdAt}
+    }
+    // Called on the same main thread as the local editor and scheduler.
+    // CAS checks the exact stored UTF-8 bytes, not WorkflowPlan.version.
+    func update(name:String,expectedRevision:String,raw:String) throws -> WorkflowRevisionBackup? {
+        let plan=try WorkflowPlan(raw)
+        guard plan.name==name else{throw AgentError.message("Нельзя менять имя сценария через update.")}
+        var values=try list()
+        guard let previous=values[name] else {throw AgentError.message("Сценарий не найден.")}
+        guard Self.revision(previous)==expectedRevision else {
+            throw AgentError.message("revision_conflict: сценарий изменён; прочитайте текущую версию через workflow.get.")
+        }
+        if Self.revision(raw)==expectedRevision{return nil}
+        let fm=FileManager.default
+        try fm.createDirectory(at:backups,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:backups.path)
+        guard try backupURLs().count<200 else {throw AgentError.message("Лимит 200 резервных копий. Освободите место в локальной папке workflows/backups.")}
+        let copy=WorkflowRevisionBackup(id:UUID(),name:name,revision:expectedRevision,source:previous,createdAt:Date())
+        let url=backups.appendingPathComponent(copy.id.uuidString+".json")
+        try JSONEncoder().encode(copy).write(to:url,options:.atomic)
+        try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+        // Keep the backup even if writing the new workflow fails.
+        values[name]=raw;try write(values)
+        return copy
+    }
+    func saveChecked(_ raw:String,expectedSource:String?) throws {
+        let plan=try WorkflowPlan(raw)
+        var values=try list()
+        let current=values[plan.name].map{Self.revision($0)}
+        guard current==expectedSource.map({Self.revision($0)}) else {
+            throw AgentError.message("Сценарий изменён после чтения. Откройте его заново.")
+        }
+        values[plan.name]=raw;try write(values)
+    }
     func delete(_ name: String) throws {
         var values = try list(); values.removeValue(forKey:name); try write(values)
     }
@@ -1240,7 +1309,12 @@ struct WorkflowStore {
         try fm.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let data = try JSONEncoder().encode(values)
         guard data.count <= 8_000_000 else { throw AgentError.message("Лимит хранилища сценариев: 8 МБ.") }
-        try data.write(to:file,options:.atomic)
-        try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        let temporary=directory.appendingPathComponent(".workflows-"+UUID().uuidString+".tmp")
+        defer{try? fm.removeItem(at:temporary)}
+        try data.write(to:temporary,options:.atomic)
+        try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:temporary.path)
+        if fm.fileExists(atPath:file.path) {
+            _=try fm.replaceItemAt(file,withItemAt:temporary,backupItemName:nil,options:.usingNewMetadataOnly)
+        } else {try fm.moveItem(at:temporary,to:file)}
     }
 }

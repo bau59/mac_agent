@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 enum LocalWire {
-    static let maxRequest=32_768
+    static let maxRequest=2_000_000
     static let maxResponse=16_777_216
     static func directory() throws -> URL {
         try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)

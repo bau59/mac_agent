@@ -235,10 +235,10 @@ final class WorkflowScheduler {
     func terminalStatuses()->[[String:Any]] {
         orderedEngines().filter{!$0.isRunning}.map{$0.status()}
     }
-    func authorizedEngines(_ grants:[String:QueuedWorkflow])->[WorkflowEngine] {
+    func authorizedEngines(_ grants:[String:QueuedWorkflow],previous:[String:[QueuedWorkflow]]=[:])->[WorkflowEngine] {
         orderedEngines().filter{engine in
             guard let name=engine.status()["name"] as? String,let grant=grants[name] else{return false}
-            return engine.matchesSnapshot(raw:grant.source,profiles:grant.profiles)
+            return ([grant]+(previous[name] ?? [])).contains{engine.matchesSnapshot(raw:$0.source,profiles:$0.profiles)}
         }
     }
     func runStatus(id:String?=nil)->[String:Any] {

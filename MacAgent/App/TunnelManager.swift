@@ -108,6 +108,12 @@ final class TunnelManager {
             }
         } catch {stop();throw error}
     }
+    // Do not restore an outdated, previously frozen grant at the next app launch.
+    // Keep in-memory retry and the live tunnel running for this API session.
+    func clearPersistentConsentForEdits() {
+        UserDefaults.standard.set(false,forKey:consentKey)
+        if let url=try? consentURL() {try? FileManager.default.removeItem(at:url)}
+    }
     private func revokeConsent() {
         UserDefaults.standard.set(false,forKey:consentKey)
         if let url=try? consentURL() {try? FileManager.default.removeItem(at:url)}
