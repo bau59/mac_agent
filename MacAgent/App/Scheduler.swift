@@ -308,7 +308,10 @@ final class WorkflowScheduler {
         guard !ids.isEmpty else {return []}
         let all=try AIServiceStore(directory:root().appendingPathComponent("services")).list()
         let selected=all.filter{ids.contains($0.id)}
-        guard selected.count==ids.count else {throw AgentError.message("Настройте все используемые AI-сервисы.")}
+        let missing=ids.subtracting(Set(selected.map(\.id))).sorted()
+        guard missing.isEmpty else {
+            throw AgentError.message("Сценарий «"+plan.name+"»: отсутствуют AI-профили с ID: "+missing.joined(separator:", ")+". Проверьте service в JSON или добавьте соответствующие профили в «Подключённые сервисы». Для подключения API можно исключить этот сценарий из разрешённых.")
+        }
         return selected
     }
     func status() throws -> [String:Any] {
