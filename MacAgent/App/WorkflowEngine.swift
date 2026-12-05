@@ -15,10 +15,187 @@ protocol WorkflowBrowser: AnyObject {
     func workflowOpen(url: String) throws -> Int
     func javascript(windowID: Int, index: Int, expectedURL: String, source: String) throws -> Any
     func tabAction(_ action: String, windowID: Int, index: Int, expectedURL: String) throws
+    func workspaceForRun() -> WorkflowBrowser
+    func workflowPrepare(windowID:Int) throws -> Bool
+    func workflowReleaseAI(windowID:Int,index:Int,expectedURL:String) throws
+    func workflowFinish() throws
+    func workspaceInfo() -> [String:Any]?
 }
 extension WorkflowBrowser {
+    func workspaceForRun() -> WorkflowBrowser {self}
+    func workflowPrepare(windowID:Int) throws -> Bool {true}
+    func workflowReleaseAI(windowID:Int,index:Int,expectedURL:String) throws {
+        try tabAction("close",windowID:windowID,index:index,expectedURL:expectedURL)
+    }
+    func workflowFinish() throws {}
+    func workspaceInfo() -> [String:Any]? {nil}
     func navigate(windowID:Int,index:Int,expectedURL:String,url:String) throws {
         throw AgentError.message("Этот исполнитель не поддерживает переход в той же вкладке.")
+    }
+}
+// Safari's scripting dictionary exposes tab positions, not stable tab IDs.
+// Keep logical tab handles private to one run and validate the physical tab
+// identity before every action. Existing engines still see one-tab handles.
+protocol WorkspaceSafari: WorkflowBrowser {
+    func workspaceCreate() throws -> Int
+    func workspaceAppend(windowID:Int,expectedCount:Int,url:String) throws -> Int
+    func workspaceIdentity(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,claim:Bool) throws -> Bool
+    func workspaceJavaScript(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,source:String) throws -> Any
+    func workspaceAction(_ action:String,windowID:Int,index:Int,expectedCount:Int,url:String,token:String,payload:String) throws
+    func workspaceCloseAnchor(windowID:Int) throws
+}
+final class RunWorkspaceBrowser: WorkflowBrowser {
+    private struct Slot {
+        let handle:Int
+        var index:Int
+        let token:String
+        var claimed=false
+        var retired=false
+    }
+    private let backend:WorkspaceSafari
+    private var physical:Int?
+    private var slots:[Int:Slot]=[:]
+    private var nextHandle=Int(Int32.max)+1
+    private var lastWindow:Int?
+    init(backend:WorkspaceSafari){self.backend=backend}
+    func launch() throws {try backend.launch()}
+    private func checkedWindow(_ snapshot:BrowserSnapshot) throws -> BrowserWindow {
+        guard let physical,let w=snapshot.windows.first(where:{$0.id==physical}),
+              w.tabs.count==slots.count+1,
+              Set(w.tabs.map(\.index))==Set(1...(slots.count+1)),
+              let anchor=w.tabs.first(where:{$0.index==1}),
+              anchor.url=="" || anchor.url=="about:blank" else {
+            throw AgentError.message("Рабочее окно Safari закрыто или его вкладки изменены вручную. Действие отменено.")
+        }
+        return w
+    }
+    private func page(_ slot:Slot,in window:BrowserWindow) throws -> BrowserTab {
+        guard let t=window.tabs.first(where:{$0.index==slot.index}) else{throw AgentError.message("Вкладка сценария потеряна.")}
+        return t
+    }
+    private func verified(_ slot:Slot,in window:BrowserWindow) throws -> Bool {
+        let tab=try page(slot,in:window)
+        guard BrowserURL.allowed(tab.url) else{return false}
+        return try backend.workspaceIdentity(windowID:window.id,index:slot.index,expectedCount:window.tabs.count,url:tab.url,token:slot.token,claim:false)
+    }
+    private func verifyExisting(_ window:BrowserWindow,except:Int?=nil) throws {
+        for slot in slots.values where slot.handle != except {
+            guard slot.claimed,try verified(slot,in:window) else {
+                throw AgentError.message("Идентичность вкладки Safari не подтверждена. Рабочее окно оставлено для проверки.")
+            }
+        }
+    }
+    func snapshot() throws -> BrowserSnapshot {
+        let raw=try backend.snapshot()
+        guard physical != nil else{return raw}
+        let w=try checkedWindow(raw)
+        var windows=raw.windows.filter{$0.id != w.id}
+        for slot in slots.values.sorted(by:{$0.handle<$1.handle}) where !slot.retired {
+            let t=try page(slot,in:w)
+            windows.append(BrowserWindow(id:slot.handle,activeIndex:1,tabs:[BrowserTab(index:1,title:t.title,url:t.url)]))
+        }
+        return BrowserSnapshot(running:raw.running,windows:windows)
+    }
+    func workflowOpen(url:String) throws -> Int {
+        guard BrowserURL.allowed(url) else{throw AgentError.message("Требуется HTTP(S)-адрес.")}
+        if physical==nil {
+            let id=try backend.workspaceCreate()
+            guard id>0 else{throw AgentError.message("Нет ID рабочего окна Safari.")}
+            physical=id;lastWindow=id
+        }
+        let w=try checkedWindow(backend.snapshot())
+        try verifyExisting(w)
+        let index=try backend.workspaceAppend(windowID:w.id,expectedCount:w.tabs.count,url:url)
+        guard index==w.tabs.count+1 else{throw AgentError.message("Safari вернул неизвестную позицию новой вкладки.")}
+        let id=nextHandle;nextHandle+=1
+        slots[id]=Slot(handle:id,index:index,token:UUID().uuidString)
+        return id
+    }
+    func workflowPrepare(windowID:Int) throws -> Bool {
+        guard var slot=slots[windowID],!slot.retired else{throw AgentError.message("Нет новой вкладки сценария.")}
+        let w=try checkedWindow(backend.snapshot())
+        let tab=try page(slot,in:w)
+        guard BrowserURL.allowed(tab.url) else{return false}
+        if slot.claimed {return try verified(slot,in:w)}
+        // A newly appended tab must be the only unclaimed tab. Verify all
+        // earlier tokens so a manual swap, even at equal URLs, cannot claim it.
+        try verifyExisting(w,except:windowID)
+        guard try backend.workspaceIdentity(windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:tab.url,token:slot.token,claim:true) else{return false}
+        slot.claimed=true;slots[windowID]=slot
+        return true
+    }
+    private func target(_ handle:Int,index:Int,url:String,allowRetired:Bool=false) throws -> (Slot,BrowserWindow) {
+        guard index==1,let slot=slots[handle],slot.claimed,allowRetired || !slot.retired else{throw AgentError.message("Неверная вкладка сценария.")}
+        let w=try checkedWindow(backend.snapshot())
+        guard try page(slot,in:w).url==url else{throw AgentError.message("Адрес вкладки сценария изменился.")}
+        return (slot,w)
+    }
+    private func external(_ id:Int) throws {
+        guard id>0,id<=Int(Int32.max),id != physical else {throw AgentError.message("Неверный внешний ID окна Safari.")}
+    }
+    func javascript(windowID:Int,index:Int,expectedURL:String,source:String) throws -> Any {
+        if slots[windowID]==nil {
+            try external(windowID)
+            return try backend.javascript(windowID:windowID,index:index,expectedURL:expectedURL,source:source)
+        }
+        let (slot,w)=try target(windowID,index:index,url:expectedURL)
+        return try backend.workspaceJavaScript(windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:expectedURL,token:slot.token,source:source)
+    }
+    func navigate(windowID:Int,index:Int,expectedURL:String,url:String) throws {
+        if slots[windowID]==nil {
+            try external(windowID)
+            try backend.navigate(windowID:windowID,index:index,expectedURL:expectedURL,url:url);return
+        }
+        let (slot,w)=try target(windowID,index:index,url:expectedURL)
+        try backend.workspaceAction("navigate",windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:expectedURL,token:slot.token,payload:url)
+    }
+    private func close(_ slot:Slot,in w:BrowserWindow,url:String) throws {
+        try backend.workspaceAction("close",windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:url,token:slot.token,payload:"")
+        slots.removeValue(forKey:slot.handle)
+        for id in Array(slots.keys) {
+            if var other=slots[id],other.index>slot.index {other.index-=1;slots[id]=other}
+        }
+    }
+    func tabAction(_ action:String,windowID:Int,index:Int,expectedURL:String) throws {
+        if slots[windowID]==nil {
+            try external(windowID)
+            try backend.tabAction(action,windowID:windowID,index:index,expectedURL:expectedURL);return
+        }
+        let (slot,w)=try target(windowID,index:index,url:expectedURL)
+        if action=="close" {
+            try verifyExisting(w)
+            try close(slot,in:w,url:expectedURL)
+        } else {
+            guard action=="select" else{throw AgentError.message("Неизвестное действие вкладки.")}
+            try backend.workspaceAction(action,windowID:w.id,index:slot.index,expectedCount:w.tabs.count,url:expectedURL,token:slot.token,payload:"")
+        }
+    }
+    func workflowReleaseAI(windowID:Int,index:Int,expectedURL:String) throws {
+        let (slot,w)=try target(windowID,index:index,url:expectedURL)
+        guard try verified(slot,in:w) else{throw AgentError.message("Вкладка AI изменилась.")}
+        // Keep completed conversations for diagnosis until the whole run succeeds.
+        var retired=slot;retired.retired=true;slots[windowID]=retired
+    }
+    func workflowFinish() throws {
+        guard let id=physical else{return}
+        // Never bulk-close an unverified window. A user-added tab, changed
+        // anchor or missing token leaves the window intact for manual review.
+        let initial=try checkedWindow(backend.snapshot())
+        try verifyExisting(initial)
+        while let slot=slots.values.max(by:{$0.index<$1.index}) {
+            let w=try checkedWindow(backend.snapshot())
+            try close(slot,in:w,url:try page(slot,in:w).url)
+        }
+        _=try checkedWindow(backend.snapshot())
+        try backend.workspaceCloseAnchor(windowID:id)
+        physical=nil
+    }
+    func workspaceInfo() -> [String:Any]? {
+        guard let lastWindow else{return nil}
+        return ["windowID":lastWindow,"open":physical != nil,
+                "tabs":slots.values.sorted(by:{$0.index<$1.index}).map{
+                    ["handle":$0.handle,"index":$0.index,"released":$0.retired] as [String:Any]
+                }]
     }
 }
 struct WorkflowPlan {
@@ -468,6 +645,7 @@ final class WorkflowEngine {
     private var tabs: [String:WorkflowTarget] = [:]
     private var services:[String:AIService] = [:]
     private var aiWindows:[String:AIWindow] = [:]
+    private var runBrowser:WorkflowBrowser?
     private var maxSeconds = 900
     private var executed = 0
     private var started = Date()
@@ -527,7 +705,9 @@ final class WorkflowEngine {
         WorkflowSnapshotIdentity.matches(raw:raw,profiles:profiles,record:record())
     }
     func status() -> [String:Any] {
-        ["id":runID,"name":name,"state":state,"executed":executed,"log":log,"variables":vars,"error":errorText,"phase":phase,"step":stepPath,"stepType":stepType,"storageError":storageError,"diagnostic":diagnostic,"taskOutcome":taskOutcome,"callStack":callFrames.map{ $0["workflow"] as? String ?? "" }]
+        var result:[String:Any]=["id":runID,"name":name,"state":state,"executed":executed,"log":log,"variables":vars,"error":errorText,"phase":phase,"step":stepPath,"stepType":stepType,"storageError":storageError,"diagnostic":diagnostic,"taskOutcome":taskOutcome,"callStack":callFrames.map{ $0["workflow"] as? String ?? "" }]
+        if let workspace=runBrowser?.workspaceInfo(){result["workspace"]=workspace}
+        return result
     }
     @MainActor func start(_ plan: WorkflowPlan, browser: WorkflowBrowser, services profiles:[AIService] = [], history store:RunHistoryStore? = nil, event:[String:Any]? = nil, dataStore:DataStore? = nil, historyPrepared:Bool=false) throws {
         guard !isRunning else { throw AgentError.message("Сценарий уже выполняется.") }
@@ -538,7 +718,7 @@ final class WorkflowEngine {
         self.dataStore=dataStore
         callFrames=[]
         history=store; planRaw=plan.raw; phase="starting"; stepPath=""; stepType=""; responses=[]; responseBytes=0; storageError="";diagnostic=[:];taskOutcome="unverified"
-        services=resolved; aiWindows=[:]; maxSeconds=plan.maxSeconds
+        services=resolved; aiWindows=[:]; maxSeconds=plan.maxSeconds;runBrowser=nil
         state = "running"; runID = UUID().uuidString; name = plan.name
         log = []; vars = event.map { ["event": $0 as Any] } ?? [:]; tabs = [:]; executed = 0; started = Date(); budgetStarted=started;priorElapsed=0;resumeCount=0; errorText = ""
         do { try checkpoint("starting") }
@@ -563,7 +743,7 @@ final class WorkflowEngine {
         try Self.validateServices(point.plan.steps,profiles:resolved)
         if !historyPrepared {try prepareHistory(store)}
         history=store;self.dataStore=dataStore;planRaw=point.plan.raw;services=resolved
-        vars=point.variables;callFrames=point.frames;tabs=[:];aiWindows=[:]
+        vars=point.variables;callFrames=point.frames;tabs=[:];aiWindows=[:];runBrowser=nil
         runID=id;name=point.plan.name;executed=count;log=savedLog;responses=savedResponses
         responseBytes=savedResponses.reduce(0){$0+(($1["text"] as? String)?.utf8.count ?? 0)}
         started=Date(timeIntervalSince1970:start);budgetStarted=Date();priorElapsed=point.elapsed
@@ -575,6 +755,8 @@ final class WorkflowEngine {
         run(point.plan,browser:browser,resume:point.path)
     }
     @MainActor private func run(_ plan:WorkflowPlan,browser:WorkflowBrowser,resume:[String]?) {
+        let browser=browser.workspaceForRun()
+        runBrowser=browser
         isRunning=true
         task = Task { @MainActor in
             defer { self.isRunning = false; self.task = nil }
@@ -590,7 +772,14 @@ final class WorkflowEngine {
             }
             self.append("Завершение: " + self.state)
             // Preserve the last phase on failure/cancellation, especially send.intent.
-            do { try self.checkpoint(self.state=="completed" ? "finished" : self.phase) }
+            do {
+                try self.checkpoint(self.state=="completed" ? "finished" : self.phase)
+                if self.state=="completed",self.taskOutcome != "failed",browser.workspaceInfo() != nil {
+                    do {try browser.workflowFinish();self.append("Рабочее окно Safari закрыто.")}
+                    catch {self.append("Рабочее окно оставлено: "+error.localizedDescription)}
+                    try self.checkpoint("finished")
+                }
+            }
             catch {
                 self.storageError=error.localizedDescription
                 self.state="failed";self.taskOutcome="unverified"
@@ -900,6 +1089,15 @@ final class WorkflowEngine {
         }
         throw WorkflowFault("response.timeout","Тайм-аут после отправки. Не запускайте повтор без проверки чата.",serviceID:window.service.id)
     }
+    @MainActor private func prepareOpenedTab(_ id:Int,browser:WorkflowBrowser) async throws {
+        let deadline=Date().addingTimeInterval(30)
+        repeat {
+            try check()
+            if try browser.workflowPrepare(windowID:id){return}
+            try await pause(0.5)
+        } while Date()<deadline
+        throw AgentError.message("Не удалось подтвердить новую вкладку Safari за 30 секунд.")
+    }
     @MainActor private func collectWeb(_ s:[String:Any],browser:WorkflowBrowser) async throws {
         let settings=try WebCollection.settings(s)
         let urls=try WebCollection.urls(variable(WorkflowPlan.name(s,"urls")),settings:settings)
@@ -918,6 +1116,7 @@ final class WorkflowEngine {
             guard id>0 else{throw AgentError.message("Нет окна страницы сбора.")}
             tabs[pageAlias]=WorkflowTarget(windowID:id,index:1,url:url)
             try checkpoint("collect.opened")
+            try await prepareOpenedTab(id,browser:browser)
             let deadline=Date().addingTimeInterval(30)
             var capture:[String:Any]?=nil
             var target:WorkflowTarget?=nil
@@ -993,6 +1192,7 @@ final class WorkflowEngine {
                 let id = try browser.workflowOpen(url:url)
                 guard id > 0 else { throw AgentError.message("Нет ID нового окна.") }
                 tabs[alias] = WorkflowTarget(windowID:id,index:1,url:url)
+                try await prepareOpenedTab(id,browser:browser)
             case "tab.bind":
                 let alias = try WorkflowPlan.name(s,"tab"), url = try WorkflowPlan.text(s,"url")
                 let snapshot = try browser.snapshot()
@@ -1039,6 +1239,7 @@ final class WorkflowEngine {
                 let windowID=try browser.workflowOpen(url:url)
                 guard windowID>0 else { throw AgentError.message("Нет ID окна AI.") }
                 aiWindows[alias]=AIWindow(id:windowID,service:service,chat:chat)
+                try await prepareOpenedTab(windowID,browser:browser)
             case "ai.ask": try await ask(s,browser:browser)
             case "ai.resetChat":
                 var window=try aiWindow(s)
@@ -1053,7 +1254,7 @@ final class WorkflowEngine {
             case "ai.close":
                 let window=try aiWindow(s)
                 guard let t=try aiTarget(window,browser:browser) else { throw AgentError.message("Окно ещё загружается.") }
-                try browser.tabAction("close",windowID:t.windowID,index:t.index,expectedURL:t.url)
+                try browser.workflowReleaseAI(windowID:t.windowID,index:t.index,expectedURL:t.url)
                 aiWindows.removeValue(forKey:try WorkflowPlan.name(s,"tab"))
             case "data.get","data.exists","data.put","data.delete","data.archive":
                 let store=try dataStore ?? DataStore.local()

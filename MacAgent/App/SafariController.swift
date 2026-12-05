@@ -3,7 +3,8 @@ import Foundation
 
 /// Runs fixed Apple Events on the main thread (NSAppleScript requirement).
 /// Window ID + tab position + expected URL guard against most stale references.
-final class SafariController: WorkflowBrowser {
+final class SafariController: WorkspaceSafari {
+    func workspaceForRun() -> WorkflowBrowser {RunWorkspaceBrowser(backend:self)}
     var running: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").isEmpty }
     func launch() throws { _ = try run("launch") }
     func snapshot() throws -> BrowserSnapshot {
@@ -37,6 +38,9 @@ final class SafariController: WorkflowBrowser {
         _ = try run(action, windowID: windowID, index: index, expectedURL: expectedURL)
     }
     func javascript(windowID: Int, index: Int, expectedURL: String, source: String) throws -> Any {
+        try evaluate(windowID:windowID,index:index,expectedURL:expectedURL,source:source)
+    }
+    private func evaluate(windowID:Int,index:Int,expectedURL:String,source:String,expectedCount:Int=0) throws -> Any {
         guard running, windowID > 0, index > 0, BrowserURL.allowed(expectedURL) else { throw AgentError.message("Выберите открытую HTTP(S)-вкладку.") }
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, source.utf8.count <= 128_000 else { throw AgentError.message("Введите JavaScript до 128 КБ.") }
         // The user supplies a function body, not AppleScript. The returned envelope
@@ -50,7 +54,7 @@ final class SafariController: WorkflowBrowser {
           return JSON.stringify({ok:true,value:value===undefined?null:value});
         } catch(e) { return JSON.stringify({ok:false,error:String(e)}); } })()
         """
-        let reply = try run("javascript", windowID: windowID, index: index, expectedURL: expectedURL, payload: js)
+        let reply = try run("javascript", windowID: windowID, index: index, expectedURL: expectedURL, payload: js,expectedCount:expectedCount)
         guard let raw = reply.stringValue, raw.utf8.count <= 2_000_000,
               let data = raw.data(using: .utf8),
               let envelope = try JSONSerialization.jsonObject(with: data) as? [String:Any],
@@ -67,6 +71,42 @@ final class SafariController: WorkflowBrowser {
     func workflowOpen(url: String) throws -> Int {
         guard BrowserURL.allowed(url) else { throw AgentError.message("Требуется HTTP(S)-адрес.") }
         return Int(try run("newWindow", payload:url).int32Value)
+    }
+    func workspaceCreate() throws -> Int {
+        Int(try run("workspaceCreate").int32Value)
+    }
+    func workspaceAppend(windowID:Int,expectedCount:Int,url:String) throws -> Int {
+        guard BrowserURL.allowed(url),windowID>0,expectedCount>0 else{throw AgentError.message("Неверная новая вкладка.")}
+        return Int(try run("workspaceAppend",windowID:windowID,payload:url,expectedCount:expectedCount).int32Value)
+    }
+    private func workspaceGuard(url:String,token:String,claim:Bool) throws -> String {
+        guard UUID(uuidString:token) != nil,BrowserURL.allowed(url) else{throw AgentError.message("Неверная идентичность вкладки.")}
+        let address=String(decoding:try JSONEncoder().encode(url),as:UTF8.self)
+        return """
+        if(location.href!==\(address)) return false;
+        const key='macagent:workspace:v1', expected='\(token)';
+        const current=sessionStorage.getItem(key);
+        if(\(claim ? "true":"false") && current===null) sessionStorage.setItem(key,expected);
+        if(sessionStorage.getItem(key)!==expected) return false;
+        """
+    }
+    func workspaceIdentity(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,claim:Bool) throws -> Bool {
+        let source=try workspaceGuard(url:url,token:token,claim:claim)+"\nreturn true;"
+        return (try evaluate(windowID:windowID,index:index,expectedURL:url,source:source,expectedCount:expectedCount)) as? Bool == true
+    }
+    func workspaceJavaScript(windowID:Int,index:Int,expectedCount:Int,url:String,token:String,source:String) throws -> Any {
+        // The check and the supplied script execute in the same JS context.
+        let check=try workspaceGuard(url:url,token:token,claim:false)
+        let guarded="if(!(()=>{"+check+"\nreturn true;})()) throw Error('Вкладка сценария изменилась.');\n"+source
+        return try evaluate(windowID:windowID,index:index,expectedURL:url,source:guarded,expectedCount:expectedCount)
+    }
+    func workspaceAction(_ action:String,windowID:Int,index:Int,expectedCount:Int,url:String,token:String,payload:String) throws {
+        guard ["close","navigate","select"].contains(action),action != "navigate" || BrowserURL.allowed(payload) else{throw AgentError.message("Неверное действие рабочей вкладки.")}
+        let check="(()=>{"+(try workspaceGuard(url:url,token:token,claim:false))+"\nreturn 'ok';})()"
+        _=try run(action,windowID:windowID,index:index,expectedURL:url,payload:payload,expectedCount:expectedCount,identityScript:check)
+    }
+    func workspaceCloseAnchor(windowID:Int) throws {
+        _=try run("workspaceCloseAnchor",windowID:windowID,expectedCount:1)
     }
     func restore(_ session: SavedSession) throws -> Int {
         guard !session.windows.isEmpty, session.windows.count <= 20, session.tabCount <= 200,
@@ -89,10 +129,10 @@ final class SafariController: WorkflowBrowser {
             throw AgentError.message("Восстановление прервано. Открыто вкладок: \(opened). Уже открытые вкладки не закрывались. \(error.localizedDescription)")
         }
     }
-    private func run(_ operation: String, windowID: Int = 0, index: Int = 0, expectedURL: String = "", payload: String = "") throws -> NSAppleEventDescriptor {
+    private func run(_ operation: String, windowID: Int = 0, index: Int = 0, expectedURL: String = "", payload: String = "",expectedCount:Int=0,identityScript:String="") throws -> NSAppleEventDescriptor {
         guard let url = Bundle.main.url(forResource: "safari", withExtension: "applescript") else { throw AgentError.message("Не найден ресурс Safari.") }
         let handlers = try String(contentsOf: url, encoding: .utf8)
-        let source = "on run\nreturn my dispatchCommand(\(try Self.literal(operation)), \(windowID), \(index), \(try Self.literal(expectedURL)), \(try Self.literal(payload)))\nend run\n" + handlers
+        let source = "on run\nreturn my dispatchCommand(\(try Self.literal(operation)), \(windowID), \(index), \(try Self.literal(expectedURL)), \(try Self.literal(payload)), \(expectedCount), \(try Self.literal(identityScript)))\nend run\n" + handlers
         guard let script = NSAppleScript(source: source) else { throw AgentError.message("Не удалось создать AppleScript.") }
         var details: NSDictionary?
         let result = script.executeAndReturnError(&details)
