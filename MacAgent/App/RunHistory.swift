@@ -31,7 +31,7 @@ struct RunHistoryStore {
                     return !["running","cancelling"].contains(state)
                 }
                 // Never evict active executions. All normal starts are serialized by the main actor.
-                guard removable.count>=excess else {throw AgentError.message("Журнал занят активными запусками.")}
+                // Active records are never evicted. If every record is active, allow temporary overflow.
                 for row in removable.prefix(excess) {
                     if let oldID=row["id"] as? String {try delete(oldID)}
                 }

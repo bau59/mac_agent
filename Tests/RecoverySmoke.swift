@@ -52,7 +52,28 @@ import Foundation
         let rotated=try rotation.list()
         precondition(rotated.count==100)
         precondition(!rotated.contains(where:{$0["id"] as? String==ids[1]}))
-        print("PASS: history rotation preserves active runs")
+        let saturated=RunHistoryStore(directory:root.appendingPathComponent("saturated"))
+        var activeIDs:[String]=[]
+        for i in 0..<100 {
+            let item=UUID().uuidString;activeIDs.append(item)
+            try saturated.save(["id":item,"state":"running","startedAt":Double(i)])
+        }
+        let overflow=UUID().uuidString
+        try saturated.save(["id":overflow,"state":"running","startedAt":100.0])
+        let overflowRows=try saturated.list()
+        precondition(overflowRows.count==101)
+        precondition(overflowRows.contains(where:{$0["id"] as? String==activeIDs[0]}))
+        precondition(overflowRows.contains(where:{$0["id"] as? String==overflow}))
+        var completed=try saturated.get(activeIDs[0])
+        completed["state"]="completed"
+        try saturated.save(completed)
+        let afterCompletion=UUID().uuidString
+        try saturated.save(["id":afterCompletion,"state":"running","startedAt":101.0])
+        let compacted=try saturated.list()
+        precondition(compacted.count==101)
+        precondition(!compacted.contains(where:{$0["id"] as? String==activeIDs[0]}))
+        precondition(compacted.contains(where:{$0["id"] as? String==activeIDs[1]}))
+        print("PASS: history rotation preserves active runs and never blocks when all records are active")
         print("PASS: restore nested completed cursor, preserve branch and loop position, reject uncertain or stale browser checkpoint")
     }
 }
