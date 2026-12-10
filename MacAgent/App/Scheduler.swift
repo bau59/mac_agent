@@ -505,8 +505,8 @@ final class WorkflowScheduler {
                 let error=matches ? (current["error"] as? String ?? "") : "Не удалось связать результат с запуском."
                 next.last=SchedulerResult(jobID:claim.job.id,name:claim.job.name,runID:claim.runID,state:stateName,error:error,at:Date())
                 next.claims.removeAll{$0.job.id==claim.job.id}
-                // A failed/cancelled run may queue an explicitly approved recovery rule,
-                // but stops the scheduler. User must review and resume; no silent retry.
+                // Event rules may enqueue a follow-up; only a failed run with continueOnError
+                // keeps the queue moving. Cancellation and interruption always pause it.
                 let emitted=SchedulerPolicy.emit(&next,claim:claim,outcome:stateName,error:error,now:Date())
                 if !["completed","unverified"].contains(stateName) {
                     if SchedulerPolicy.shouldPauseAfterFailure(claim.job,outcome:stateName) {
