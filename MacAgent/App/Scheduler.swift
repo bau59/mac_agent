@@ -473,8 +473,10 @@ final class WorkflowScheduler {
             next.claims.removeAll{$0.job.id==job.id}
             if SchedulerPolicy.shouldPauseAfterFailure(job,outcome:"failed") {
                 next.enabled=false;next.note="Ошибка запуска. Планировщик приостановлен; ожидающие задания сохранены."
-            } else {
+            } else if next.enabled {
                 next.note="Ошибка запуска задачи. Продолжаем очередь согласно настройке этой задачи."
+            } else {
+                next.note="Ошибка запуска задачи. Планировщик остаётся на паузе."
             }
             try commit(next);throw error
         }
@@ -512,8 +514,10 @@ final class WorkflowScheduler {
                     if SchedulerPolicy.shouldPauseAfterFailure(claim.job,outcome:stateName) {
                         next.enabled=false
                         next.note=emitted>0 ? "Пауза после ошибки/остановки. Сценарий обработки поставлен в очередь; ожидающие задания сохранены." : "Пауза после неуспешного запуска. Ожидающие задания сохранены."
-                    } else {
+                    } else if next.enabled {
                         next.note="Ошибка задачи зафиксирована. Очередь продолжает работу согласно настройке этой задачи."
+                    } else {
+                        next.note="Ошибка задачи зафиксирована. Планировщик остаётся на паузе."
                     }
                 }
                 if stateName=="unverified" {next.note="Технически завершён, результат задачи не подтверждён. Событие успеха не создаётся."}
