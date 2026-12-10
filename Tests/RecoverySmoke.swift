@@ -27,6 +27,32 @@ import Foundation
         let finished=try store.get(id)
         precondition(finished["resumeCount"] as? Int==1)
         precondition(finished["phase"] as? String=="finished")
+        let rotation=RunHistoryStore(directory:root.appendingPathComponent("rotation"))
+        let active=UUID().uuidString, cancelling=UUID().uuidString
+        try rotation.save(["id":active,"state":"running","startedAt":0.0])
+        try rotation.save(["id":cancelling,"state":"cancelling","startedAt":1.0])
+        var ids:[String]=[]
+        for i in 2..<100 {
+            let item=UUID().uuidString;ids.append(item)
+            try rotation.save(["id":item,"state":"completed","startedAt":Double(i)])
+        }
+        try rotation.save(["id":ids[0],"state":"completed","startedAt":2.0])
+        let before=try rotation.list()
+        precondition(before.count==100)
+        let newest=UUID().uuidString
+        try rotation.save(["id":newest,"state":"running","startedAt":100.0])
+        let after=try rotation.list()
+        precondition(after.count==100)
+        precondition(!after.contains(where:{$0["id"] as? String==ids[0]}))
+        precondition(after.contains(where:{$0["id"] as? String==active}))
+        precondition(after.contains(where:{$0["id"] as? String==cancelling}))
+        precondition(after.contains(where:{$0["id"] as? String==newest}))
+        let another=UUID().uuidString
+        try rotation.save(["id":another,"state":"running","startedAt":101.0])
+        let rotated=try rotation.list()
+        precondition(rotated.count==100)
+        precondition(!rotated.contains(where:{$0["id"] as? String==ids[1]}))
+        print("PASS: history rotation preserves active runs")
         print("PASS: restore nested completed cursor, preserve branch and loop position, reject uncertain or stale browser checkpoint")
     }
 }

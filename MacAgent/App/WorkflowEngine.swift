@@ -296,7 +296,7 @@ struct WorkflowPlan {
                     let url=try text(policy,"url")
                     guard BrowserURL.allowed(url),URL(string:url)?.scheme?.lowercased()=="https" else {throw AgentError.message("Неверный адрес восстановления.")}
                     _=try text(policy,"prompt");_=try inputs(policy)
-                    _=try integer(policy,"maxAttempts",1...5)
+                    _=try integer(policy,"maxAttempts",1...15)
                     _=try AIFileRef.parse(policy["attachments"])
                 }
             case "ai.resetChat":
@@ -359,7 +359,7 @@ struct WorkflowPlan {
                     $0.range(of:#"^[A-Za-z_][A-Za-z0-9_]{0,63}$"#,options:.regularExpression) != nil
                 }) else { throw AgentError.message("Неверный путь объекта.") }
             case "loop.while":
-                _ = try name(s,"variable"); _ = try integer(s,"maxIterations",1...100)
+                _ = try name(s,"variable"); _ = try integer(s,"maxIterations",1...300)
                 guard s["equals"] != nil, let body = s["steps"] as? [[String:Any]], !body.isEmpty else { throw AgentError.message("loop.while требует equals и steps.") }
                 try validate(body,depth:depth+1,count:&count,ancestors:ancestors)
             case "variable.set":
@@ -375,7 +375,7 @@ struct WorkflowPlan {
                     try validate(blocks,depth:depth+1,count:&count,ancestors:ancestors)
                 }
             case "loop":
-                _ = try integer(s,"count",1...100)
+                _ = try integer(s,"count",1...300)
                 guard let body = s["steps"] as? [[String:Any]], !body.isEmpty else { throw AgentError.message("loop требует steps.") }
                 try validate(body,depth:depth+1,count:&count,ancestors:ancestors)
             case "log": _ = try text(s,"message")
@@ -491,7 +491,7 @@ struct WorkflowRecovery {
               record["phase"] as? String=="step.completed",
               let raw=record["plan"] as? String,
               let step=record["step"] as? String,!step.isEmpty,
-              let executed=record["executed"] as? Int,(1...500).contains(executed),
+              let executed=record["executed"] as? Int,(1...1500).contains(executed),
               let elapsed=record["elapsedSeconds"] as? Double,elapsed.isFinite,elapsed>=0,
               let frames=record["callFrames"] as? [[String:Any]],
               let variables=record["variables"] as? [String:Any],
@@ -523,7 +523,7 @@ struct WorkflowRecovery {
                 body=child
             case "loop","loop.while":
                 let label=type=="loop" ? "loop":"while"
-                let limit=try WorkflowPlan.integer(s,type=="loop" ? "count":"maxIterations",1...100)
+                let limit=try WorkflowPlan.integer(s,type=="loop" ? "count":"maxIterations",1...300)
                 guard branch.hasPrefix(label),let i=Int(branch.dropFirst(label.count)),i>0,i<=limit,branch==label+String(i),
                       let child=s["steps"] as? [[String:Any]] else {throw AgentError.message("Неверная сохранённая итерация.")}
                 body=child
@@ -983,7 +983,7 @@ final class WorkflowEngine {
         var literalPrompt:String?=nil
         var recoveryURL:String?=nil
         var recoveryPrompt:String?=nil
-        let limit=try policy.map {try WorkflowPlan.integer($0,"maxAttempts",1...5)} ?? 0
+        let limit=try policy.map {try WorkflowPlan.integer($0,"maxAttempts",1...15)} ?? 0
         if let policy {
             let url=try WorkflowPlan.text(policy,"url")
             guard window.service.allows(url) else {throw AgentError.message("Адрес восстановления вне домена AI-сервиса.")}
@@ -1191,7 +1191,7 @@ final class WorkflowEngine {
             let type = try WorkflowPlan.text(s,"type")
             if continuation==nil {
                 executed += 1
-                guard executed <= 500 else {throw WorkflowFault("limit.steps","Лимит: 500 выполненных блоков.")}
+                guard executed <= 1500 else {throw WorkflowFault("limit.steps","Лимит: 1500 выполненных блоков.")}
                 stepPath=path;stepType=type
                 append("\(executed). \(type)")
                 try checkpoint("step.intent")
@@ -1398,7 +1398,7 @@ final class WorkflowEngine {
             case "loop.while":
                 let key=try WorkflowPlan.name(s,"variable")
                 guard let expected=s["equals"] else { throw AgentError.message("Нет equals.") }
-                let max=try WorkflowPlan.integer(s,"maxIterations",1...100)
+                let max=try WorkflowPlan.integer(s,"maxIterations",1...300)
                 var iterations=0
                 if let continuation,let branch=continuation.first,let i=Int(branch.dropFirst(5)) {
                     iterations=i
@@ -1422,7 +1422,7 @@ final class WorkflowEngine {
                 }
                 try await execute(s[branch] as? [[String:Any]] ?? [],browser:browser,prefix:path+"."+branch,resume:continuation.map{Array($0.dropFirst())})
             case "loop":
-                let count = try WorkflowPlan.integer(s,"count",1...100)
+                let count = try WorkflowPlan.integer(s,"count",1...300)
                 let first=continuation.flatMap{$0.first}.flatMap{Int($0.dropFirst(4))} ?? 1
                 for i in first...count {
                     try await execute(s["steps"] as? [[String:Any]] ?? [],browser:browser,prefix:path+".loop"+String(i),resume:i==first ? continuation.map{Array($0.dropFirst())}:nil)

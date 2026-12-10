@@ -19,11 +19,24 @@ struct RunHistoryStore {
         guard let id=value["id"] as? String else { throw AgentError.message("Нет ID запуска.") }
         let url=try file(id), fm=FileManager.default
         try fm.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        if !fm.fileExists(atPath:url.path), try files().count >= limit {
-            throw AgentError.message("Журнал заполнен (100 запусков). Удалите ненужные записи.")
-        }
+        let isNew = !fm.fileExists(atPath:url.path)
         let data=try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys])
         guard data.count<=maxBytes else { throw AgentError.message("Запись запуска превышает 16 МБ.") }
+        if isNew {
+            let rows=try list()
+            let excess=rows.count-limit+1
+            if excess>0 {
+                let removable=rows.reversed().filter {
+                    guard let state=$0["state"] as? String else {return false}
+                    return !["running","cancelling"].contains(state)
+                }
+                // Never evict active executions. All normal starts are serialized by the main actor.
+                guard removable.count>=excess else {throw AgentError.message("Журнал занят активными запусками.")}
+                for row in removable.prefix(excess) {
+                    if let oldID=row["id"] as? String {try delete(oldID)}
+                }
+            }
+        }
         try data.write(to:url,options:.atomic)
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
     }
