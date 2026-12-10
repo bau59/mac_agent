@@ -13,13 +13,18 @@ final class SafariController: WorkflowBrowser {
 struct ParallelSchedulerSmoke {
     static func main() throws {
         let now=Date()
-        func job(_ name:String,_ block:String,schedule:UUID?=nil)->QueuedWorkflow {
-            QueuedWorkflow(id:UUID(),name:name,source:"{\"version\":1,\"name\":\""+name+"\",\"steps\":["+block+"]}",profiles:[],scheduleID:schedule,queuedAt:now)
+        func job(_ name:String,_ block:String,schedule:UUID?=nil,continueOnError:Bool?=nil)->QueuedWorkflow {
+            QueuedWorkflow(id:UUID(),name:name,source:"{\"version\":1,\"name\":\""+name+"\",\"steps\":["+block+"]}",profiles:[],scheduleID:schedule,queuedAt:now,continueOnError:continueOnError)
         }
         let one=job("One",#"{"type":"log","message":"one"}"#)
         let two=job("Two",#"{"type":"wait.delay","seconds":1}"#)
         let exclusive=job("Exclusive",#"{"type":"loop","count":1,"steps":[{"type":"tab.bind","tab":"existing","url":"https://example.com/"}]}"#)
         let archive=job("Archive",#"{"type":"data.archive","namespace":"task_results","variable":"value","saveAs":"key"}"#)
+        let continueJob=job("Continue",#"{ "type":"log","message":"continue" }"#,continueOnError:true)
+        precondition(!one.continuesOnError && continueJob.continuesOnError)
+        precondition(SchedulerPolicy.shouldPauseAfterFailure(one,outcome:"failed"))
+        precondition(!SchedulerPolicy.shouldPauseAfterFailure(continueJob,outcome:"failed"))
+        precondition(SchedulerPolicy.shouldPauseAfterFailure(continueJob,outcome:"cancelled"))
         var state=SchedulerState()
         precondition(state.capacity==4)
         precondition(SchedulerPolicy.conflict(one,in:state)==nil)
@@ -47,10 +52,24 @@ struct ParallelSchedulerSmoke {
         // A scheduled job already active in a secondary slot must not be queued again.
         let sid=UUID(), scheduled=job("Scheduled",#"{"type":"log","message":"scheduled"}"#,schedule:sid)
         state.claims=[SchedulerClaim(job:one,runID:nil),SchedulerClaim(job:scheduled,runID:nil)]
-        state.schedules=[ScheduledWorkflow(id:sid,name:scheduled.name,source:scheduled.source,profiles:[],rule:ScheduleRule(kind:"interval",seconds:60,hour:nil,minute:nil),nextAt:now,enabled:true)]
+        state.schedules=[ScheduledWorkflow(id:sid,name:scheduled.name,source:scheduled.source,profiles:[],rule:ScheduleRule(kind:"interval",seconds:60,hour:nil,minute:nil),nextAt:now,enabled:true,continueOnError:true)]
         state.queue=[]
         try SchedulerPolicy.advance(&state,now:now)
         precondition(state.queue.isEmpty)
-        print("PASS: parallel capacity, exclusive resources, duplicate prevention, old state decode, interruption recovery")
+        state.claims=[]
+        state.queue=[]
+        state.schedules[0].nextAt=now
+        try SchedulerPolicy.advance(&state,now:now)
+        precondition(state.queue.count==1 && state.queue[0].continuesOnError)
+        var legacyData=try JSONSerialization.jsonObject(with:JSONEncoder().encode(state)) as! [String:Any]
+        var legacySchedules=legacyData["schedules"] as! [[String:Any]]
+        legacySchedules[0].removeValue(forKey:"continueOnError")
+        legacyData["schedules"]=legacySchedules
+        var legacyQueue=legacyData["queue"] as! [[String:Any]]
+        legacyQueue[0].removeValue(forKey:"continueOnError")
+        legacyData["queue"]=legacyQueue
+        let legacyPolicy=try JSONDecoder().decode(SchedulerState.self,from:JSONSerialization.data(withJSONObject:legacyData))
+        precondition(!legacyPolicy.schedules[0].continuesOnError && !legacyPolicy.queue[0].continuesOnError)
+        print("PASS: parallel capacity, exclusive resources, per-job failure policy, legacy defaults, duplicate prevention, interruption recovery")
     }
 }

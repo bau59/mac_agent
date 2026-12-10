@@ -37,6 +37,8 @@ struct ScheduledWorkflow: Codable {
     let rule:ScheduleRule
     var nextAt:Date
     var enabled:Bool
+    var continueOnError:Bool? = nil
+    var continuesOnError:Bool {continueOnError ?? false}
 }
 struct WorkflowEventRule: Codable {
     let id:UUID
@@ -66,6 +68,8 @@ struct QueuedWorkflow: Codable {
     let scheduleID:UUID?
     let queuedAt:Date
     var event:WorkflowEventContext? = nil
+    var continueOnError:Bool? = nil
+    var continuesOnError:Bool {continueOnError ?? false}
 }
 struct SchedulerClaim: Codable {
     let job:QueuedWorkflow
@@ -123,6 +127,9 @@ enum SchedulerPolicy {
     static let eventLimit=40
     static let maxDepth=8
     static func automatic(_ job:QueuedWorkflow) -> Bool { job.scheduleID != nil || job.event != nil }
+    static func shouldPauseAfterFailure(_ job:QueuedWorkflow,outcome:String) -> Bool {
+        outcome != "failed" || !job.continuesOnError
+    }
     static func exclusive(_ steps:[[String:Any]]) -> Bool {
         for step in steps {
             let type=step["type"] as? String ?? ""
@@ -209,7 +216,7 @@ enum SchedulerPolicy {
             }
             guard state.queue.count<queueLimit else {state.note="Очередь заполнена: "+item.name;continue}
             state.queue.append(QueuedWorkflow(id:UUID(),name:item.name,source:item.source,profiles:item.profiles,
-              scheduleID:item.id,queuedAt:now))
+              scheduleID:item.id,queuedAt:now,continueOnError:item.continueOnError))
         }
     }
 }
@@ -323,10 +330,10 @@ final class WorkflowScheduler {
                 if let seconds=item.rule.seconds {rule["seconds"]=seconds}
                 if let hour=item.rule.hour {rule["hour"]=hour}
                 if let minute=item.rule.minute {rule["minute"]=minute}
-                return ["id":item.id.uuidString,"name":item.name,"rule":rule,"enabled":item.enabled,"nextAt":item.nextAt.timeIntervalSince1970]
+                return ["id":item.id.uuidString,"name":item.name,"rule":rule,"enabled":item.enabled,"nextAt":item.nextAt.timeIntervalSince1970,"continueOnError":item.continuesOnError]
             },
             "events":(value.events ?? []).map{["id":$0.id.uuidString,"from":$0.from,"target":$0.target,"outcome":$0.outcome,"enabled":$0.enabled] as [String:Any]},
-            "queue":value.queue.map{["id":$0.id.uuidString,"name":$0.name,"scheduled":$0.scheduleID != nil,"origin":$0.event != nil ? "event" : ($0.scheduleID != nil ? "schedule" : "manual"),"queuedAt":$0.queuedAt.timeIntervalSince1970] as [String:Any]}
+            "queue":value.queue.map{["id":$0.id.uuidString,"name":$0.name,"scheduled":$0.scheduleID != nil,"origin":$0.event != nil ? "event" : ($0.scheduleID != nil ? "schedule" : "manual"),"queuedAt":$0.queuedAt.timeIntervalSince1970,"continueOnError":$0.continuesOnError] as [String:Any]}
         ]
         let active=value.claims.map{["id":$0.job.id.uuidString,"name":$0.job.name,"runID":$0.runID ?? ""]}
         result["activeRuns"]=active
@@ -346,13 +353,13 @@ final class WorkflowScheduler {
         if !enabled {next.queue.removeAll{SchedulerPolicy.automatic($0)};next.note="Пауза: текущий запуск не останавливается."}
         next.enabled=enabled;try commit(next)
     }
-    func add(source:String,rule:ScheduleRule) throws {
+    func add(source:String,rule:ScheduleRule,continueOnError:Bool=false) throws {
         var next=try mutable()
         guard next.schedules.count<SchedulerPolicy.scheduleLimit else {throw AgentError.message("Лимит: 30 расписаний.")}
         let plan=try WorkflowPlan(source)
         let frozen=try profiles(plan)
         next.schedules.append(ScheduledWorkflow(id:UUID(),name:plan.name,source:source,profiles:frozen,rule:rule,
-            nextAt:try rule.next(after:Date()),enabled:false))
+            nextAt:try rule.next(after:Date()),enabled:false,continueOnError:continueOnError))
         try commit(next)
     }
     func toggle(id:UUID,enabled:Bool) throws {
@@ -368,11 +375,11 @@ final class WorkflowScheduler {
         next.schedules.removeAll{$0.id==id};next.queue.removeAll{$0.scheduleID==id}
         try commit(next)
     }
-    func enqueue(source:String) throws {
+    func enqueue(source:String,continueOnError:Bool=false) throws {
         var next=try mutable()
         guard next.queue.count<SchedulerPolicy.queueLimit else {throw AgentError.message("Очередь заполнена.")}
         let plan=try WorkflowPlan(source), frozen=try profiles(plan)
-        next.queue.append(QueuedWorkflow(id:UUID(),name:plan.name,source:source,profiles:frozen,scheduleID:nil,queuedAt:Date()))
+        next.queue.append(QueuedWorkflow(id:UUID(),name:plan.name,source:source,profiles:frozen,scheduleID:nil,queuedAt:Date(),continueOnError:continueOnError))
         try commit(next)
     }
     func remove(id:UUID) throws {
@@ -442,6 +449,14 @@ final class WorkflowScheduler {
         let job=QueuedWorkflow(id:UUID(),name:plan.name,source:source,profiles:try profiles(plan),scheduleID:nil,queuedAt:Date())
         return try startJob(job,state:&next)
     }
+    @MainActor func startQueued(id:String) throws -> [String:Any] {
+        var next=try mutable()
+        guard let wanted=UUID(uuidString:id),let index=next.queue.firstIndex(where:{$0.id==wanted}) else {
+            throw AgentError.message("Задание в очереди не найдено.")
+        }
+        let job=next.queue.remove(at:index)
+        return try startJob(job,state:&next)
+    }
     @MainActor private func startJob(_ job:QueuedWorkflow,state next:inout SchedulerState) throws -> [String:Any] {
         if let reason=SchedulerPolicy.conflict(job,in:next) {throw AgentError.message(reason)}
         let engine=WorkflowEngine()
@@ -455,8 +470,12 @@ final class WorkflowScheduler {
             engines[job.id]=engine
         } catch {
             next.last=SchedulerResult(jobID:job.id,name:job.name,runID:nil,state:"failed",error:error.localizedDescription,at:Date())
-            next.claims.removeAll{$0.job.id==job.id};next.enabled=false;next.queue.removeAll{SchedulerPolicy.automatic($0)}
-            next.note="Ошибка запуска. Планировщик приостановлен."
+            next.claims.removeAll{$0.job.id==job.id}
+            if SchedulerPolicy.shouldPauseAfterFailure(job,outcome:"failed") {
+                next.enabled=false;next.note="Ошибка запуска. Планировщик приостановлен; ожидающие задания сохранены."
+            } else {
+                next.note="Ошибка запуска задачи. Продолжаем очередь согласно настройке этой задачи."
+            }
             try commit(next);throw error
         }
         let id=engine.status()["id"] as? String ?? ""
@@ -488,13 +507,14 @@ final class WorkflowScheduler {
                 next.claims.removeAll{$0.job.id==claim.job.id}
                 // A failed/cancelled run may queue an explicitly approved recovery rule,
                 // but stops the scheduler. User must review and resume; no silent retry.
-                if !["completed","unverified"].contains(stateName) {
-                    next.queue.removeAll{SchedulerPolicy.automatic($0)}
-                }
                 let emitted=SchedulerPolicy.emit(&next,claim:claim,outcome:stateName,error:error,now:Date())
                 if !["completed","unverified"].contains(stateName) {
-                    next.enabled=false
-                    next.note=emitted>0 ? "Пауза после ошибки/остановки. Сценарий обработки поставлен в очередь; проверьте журнал и включите планировщик." : "Пауза после неуспешного запуска. Проверьте журнал."
+                    if SchedulerPolicy.shouldPauseAfterFailure(claim.job,outcome:stateName) {
+                        next.enabled=false
+                        next.note=emitted>0 ? "Пауза после ошибки/остановки. Сценарий обработки поставлен в очередь; ожидающие задания сохранены." : "Пауза после неуспешного запуска. Ожидающие задания сохранены."
+                    } else {
+                        next.note="Ошибка задачи зафиксирована. Очередь продолжает работу согласно настройке этой задачи."
+                    }
                 }
                 if stateName=="unverified" {next.note="Технически завершён, результат задачи не подтверждён. Событие успеха не создаётся."}
                 try commit(next)
@@ -508,7 +528,10 @@ final class WorkflowScheduler {
                   let index=next.queue.firstIndex(where:{SchedulerPolicy.conflict($0,in:next)==nil}) {
                 let job=next.queue.remove(at:index)
                 do {_ = try startJob(job,state:&next)}
-                catch {if fault.isEmpty && next.enabled {fault=error.localizedDescription};break}
+                catch {
+                    if !fault.isEmpty || !next.enabled || SchedulerPolicy.shouldPauseAfterFailure(job,outcome:"failed") {break}
+                    continue
+                }
             }
         } catch {fault=error.localizedDescription}
     }

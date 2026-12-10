@@ -458,7 +458,7 @@ async function refreshScheduler(loadWorkflows=false){
   for(const item of s.schedules){
     const row=el('div',undefined,'session-row'),info=el('div',undefined,'tab-info');
     const rule=item.rule.kind==='interval'?'Каждые '+item.rule.seconds/60+' мин.':'Ежедневно '+String(item.rule.hour).padStart(2,'0')+':'+String(item.rule.minute).padStart(2,'0');
-    info.append(el('strong',item.name),el('small',(item.enabled?'Включено':'Выключено')+' · '+rule+' · '+(item.enabled?schedulerDate(item.nextAt):'—')));
+    info.append(el('strong',item.name),el('small',(item.enabled?'Включено':'Выключено')+' · '+rule+' · '+(item.enabled?schedulerDate(item.nextAt):'—')+' · Ошибка: '+(item.continueOnError?'продолжить очередь':'остановить очередь')));
     row.append(info,button(item.enabled?'Выключить':'Включить',()=>{
       if(!item.enabled&&!confirm('Разрешить автоматический запуск сохранённой версии сценария?'))return;
       schedulerAction('scheduler.toggle',{id:item.id,enabled:!item.enabled});
@@ -481,8 +481,10 @@ async function refreshScheduler(loadWorkflows=false){
   const queue=byId('schedulerQueue');queue.replaceChildren();
   for(const item of s.queue){
     const row=el('div',undefined,'session-row'),info=el('div',undefined,'tab-info');
-    info.append(el('strong',item.name),el('small',(item.origin==='event'?'Событие':item.scheduled?'Расписание':'Ручная очередь')+' · '+schedulerDate(item.queuedAt)));
-    row.append(info,button('Убрать',()=>schedulerAction('scheduler.remove',{id:item.id})));queue.append(row);
+    info.append(el('strong',item.name),el('small',(item.origin==='event'?'Событие':item.scheduled?'Расписание':'Ручная очередь')+' · '+schedulerDate(item.queuedAt)+' · Ошибка: '+(item.continueOnError?'продолжить очередь':'остановить очередь')));
+    row.append(info,button('Запустить',()=>{
+      if(confirm('Запустить «'+item.name+'» сейчас?'))schedulerAction('scheduler.startQueued',{id:item.id});
+    }),button('Убрать',()=>schedulerAction('scheduler.remove',{id:item.id})));queue.append(row);
   }
   if(!queue.children.length)queue.append(el('p','Очередь пуста.'));
   const active=s.activeRuns??(s.active?[s.active]:[]);
@@ -510,20 +512,20 @@ byId('schedulerPause').addEventListener('click',()=>schedulerAction('scheduler.e
 byId('schedulerRefresh').addEventListener('click',()=>refreshScheduler(true).catch(e=>status(String(e?.message||e),true)));
 byId('schedulerAdd').addEventListener('click',()=>{
   try{
-    const source=schedulerSource(),kind=byId('schedulerKind').value;
+    const source=schedulerSource(),kind=byId('schedulerKind').value,continueOnError=byId('schedulerContinueOnError').checked;
     if(kind==='interval'){
       const minutes=Number(byId('schedulerMinutes').value);
       if(!Number.isInteger(minutes)||minutes<1||minutes>43200)throw new Error('Интервал: 1–43200 минут.');
-      schedulerAction('scheduler.add',{source,kind,seconds:minutes*60});
+      schedulerAction('scheduler.add',{source,kind,seconds:minutes*60,continueOnError});
     }else{
       const [hour,minute]=byId('schedulerTime').value.split(':').map(Number);
       if(!Number.isInteger(hour)||!Number.isInteger(minute))throw new Error('Укажите время.');
-      schedulerAction('scheduler.add',{source,kind,hour,minute});
+      schedulerAction('scheduler.add',{source,kind,hour,minute,continueOnError});
     }
   }catch(e){status(String(e?.message||e),true);}
 });
 byId('schedulerEnqueue').addEventListener('click',()=>{
-  try{const source=schedulerSource();if(confirm('Добавить сохранённую версию сценария в очередь?'))schedulerAction('scheduler.enqueue',{source});}
+  try{const source=schedulerSource(),continueOnError=byId('schedulerContinueOnError').checked;if(confirm('Добавить сохранённую версию сценария в очередь?'))schedulerAction('scheduler.enqueue',{source,continueOnError});}
   catch(e){status(String(e?.message||e),true);}
 });
 setInterval(()=>{

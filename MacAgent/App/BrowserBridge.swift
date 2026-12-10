@@ -21,14 +21,17 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
         if scheduler.updateInProgress && !["workflow.status","history.list","history.get","scheduler.status"].contains(action) {
             replyHandler(nil,"Устанавливается обновление.");return
         }
-        if WorkflowScheduler.shared.hasClaim && !["workflow.status","workflow.stop","workflow.start","workflow.list","workflow.save","workflow.delete","workflow.validate","workflow.authoring.copy","attachment.pick","api.drafts.list","api.drafts.get","api.drafts.delete","service.list","prompt.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","scheduler.add","scheduler.enqueue","event.add","event.toggle","event.delete","api.status","api.edits.set","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
+        if WorkflowScheduler.shared.hasClaim && !["workflow.status","workflow.stop","workflow.start","workflow.list","workflow.save","workflow.delete","workflow.validate","workflow.authoring.copy","attachment.pick","api.drafts.list","api.drafts.get","api.drafts.delete","service.list","prompt.list","history.list","history.get","scheduler.status","scheduler.enabled","scheduler.toggle","scheduler.remove","scheduler.delete","scheduler.add","scheduler.enqueue","scheduler.startQueued","event.add","event.toggle","event.delete","api.status","api.edits.set","api.disable","tunnel.status","tunnel.stop","monitor.status","monitor.summary","autonomy.status"].contains(action) {
             replyHandler(nil, "Сценарий выполняется. Дождитесь завершения или остановите его."); return
         }
-        if ["workflow.start","workflow.stop","history.resume"].contains(action) {
+        if ["workflow.start","workflow.stop","history.resume","scheduler.startQueued"].contains(action) {
             Task { @MainActor in
                 do {
                     let scheduler=WorkflowScheduler.shared
-                    if action == "workflow.stop" {
+                    if action=="scheduler.startQueued" {
+                        guard let id=request["id"] as? String else {throw AgentError.message("Нет ID задания.")}
+                        replyHandler(try scheduler.startQueued(id:id),nil)
+                    } else if action == "workflow.stop" {
                         guard let id=request["id"] as? String else {throw AgentError.message("Выберите конкретный запуск.")}
                         try scheduler.stop(id:id)
                         replyHandler(scheduler.runStatus(id:id),nil)
@@ -308,12 +311,12 @@ final class BrowserBridge: NSObject, WKScriptMessageHandlerWithReply {
             if kind=="interval" {rule=ScheduleRule(kind:kind,seconds:try number("seconds"),hour:nil,minute:nil)}
             else if kind=="daily" {rule=ScheduleRule(kind:kind,seconds:nil,hour:try number("hour"),minute:try number("minute"))}
             else {throw AgentError.message("Неизвестный тип расписания.")}
-            try WorkflowScheduler.shared.add(source:string("source"),rule:rule);return true
+            try WorkflowScheduler.shared.add(source:string("source"),rule:rule,continueOnError:input["continueOnError"] as? Bool ?? false);return true
         case "scheduler.toggle":
             guard let enabled=input["enabled"] as? Bool else {throw AgentError.message("Не указан enabled.")}
             try WorkflowScheduler.shared.toggle(id:uuid(),enabled:enabled);return true
         case "scheduler.delete": try WorkflowScheduler.shared.delete(id:uuid());return true
-        case "scheduler.enqueue": try WorkflowScheduler.shared.enqueue(source:string("source"));return true
+        case "scheduler.enqueue": try WorkflowScheduler.shared.enqueue(source:string("source"),continueOnError:input["continueOnError"] as? Bool ?? false);return true
         case "scheduler.remove": try WorkflowScheduler.shared.remove(id:uuid());return true
         case "history.list":
             let store=try historyStore()
