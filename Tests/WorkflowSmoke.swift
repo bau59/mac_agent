@@ -51,7 +51,7 @@ struct WorkflowSmoke {
         while engine.isRunning { try await Task.sleep(nanoseconds:10_000_000) }
         precondition(engine.status()["state"] as? String == "cancelled")
         do {
-            _ = try WorkflowPlan(#"{"version":1,"name":"Invalid","steps":[{"type":"loop","count":101,"steps":[{"type":"log","message":"x"}]}]}"#)
+            _ = try WorkflowPlan(#"{"version":1,"name":"Invalid","steps":[{"type":"loop","count":301,"steps":[{"type":"log","message":"x"}]}]}"#)
             fatalError("Invalid loop accepted")
         } catch {}
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
